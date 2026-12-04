@@ -70,6 +70,23 @@ Use `pnpm dev:db:logs` to follow the local development PostgreSQL logs and `pnpm
 
 Turbo `dev` declares the local runtime environment keys it may receive (`DATABASE_URL`, `PROJECT_ASSISTANT_SERVICE_*`, `AI_MIND_*`, and `NEXT_PUBLIC_*`). This is required because Turborepo's strict environment mode should not accidentally drop the local DB/MCP defaults injected by the root scenario scripts.
 
+## Local Image Acceptance
+
+`pnpm dev` uses the `ai-mind-local` PostgreSQL project on host port `5433` and serves the development page on port `3000`. The `docker:local:*` commands use `ai-mind-image-check` with a separate PostgreSQL volume. Its PostgreSQL and Project Assistant Service are reachable within the Compose network. The Webapp image also runs the one-off database setup.
+
+When switching from the previous all-in-one stack, stop and remove its legacy `ai-mind-local-webapp-1`, `ai-mind-local-project-assistant-service-1`, and `ai-mind-local-nginx-local-1` containers by name. Keep the existing development PostgreSQL container and its volume.
+
+Copy `deploy/env/webapp.local.env.example` and `deploy/env/project-assistant-service.local.env.example` to their respective `.local.env` files. Set the same random MCP token in both files, and set a separate random session secret for Webapp. Configure model credentials when checking model calls.
+
+```bash
+pnpm docker:local:build
+pnpm docker:local:up
+```
+
+Open `http://127.0.0.1:3001`. Rebuild and start the stack again after source changes. To use the reverse proxy on `http://127.0.0.1:8080`, run `docker compose -f deploy/compose.local.yml --profile proxy up -d` for startup and after rebuilding. Run `deploy/scripts/verify-local.ps1` in PowerShell to check the proxy.
+
+Use `pnpm docker:local:logs` for logs and `pnpm docker:local:down` to stop the acceptance stack, including its optional proxy. The acceptance database volume is kept between runs. Start production releases through the [documented TCR flows](./production-deployment.md#two-deployment-flows).
+
 ## Test Lanes and Commands
 
 Every automated test belongs to exactly one lane, based on its file name:

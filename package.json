@@ -40,8 +40,8 @@
         "db:setup:deploy": "pnpm --filter @ai-mind/database db:migrate:deploy && pnpm --dir apps/webapp db:runtime-checkpoints:setup",
         "docker:local:build": "docker compose -f deploy/compose.local.yml build",
         "docker:local:up": "docker compose -f deploy/compose.local.yml up -d",
-        "docker:local:logs": "docker compose -f deploy/compose.local.yml logs -f",
-        "docker:local:down": "docker compose -f deploy/compose.local.yml down",
+        "docker:local:logs": "docker compose -f deploy/compose.local.yml --profile proxy logs -f",
+        "docker:local:down": "docker compose -f deploy/compose.local.yml --profile proxy down",
         "commit": "git-cz",
         "preinstall": "node scripts/validate/validate-workspace-boundaries.mjs",
         "prepare": "husky"

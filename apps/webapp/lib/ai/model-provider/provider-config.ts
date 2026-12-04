@@ -21,7 +21,7 @@ const defaultModelProviderConfig = {
     chatMaxOutputTokens: 4096,
     deepseekBaseURL: 'https://api.deepseek.com',
     defaultModelId: 'ollama/qwen3-8b',
-    doubaoBaseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+    doubaoBaseURL: 'https://ark.cn-beijing.volces.com/api/plan/v3',
     maxInputChars: 12000,
     ollamaContextTokens: 32768,
     ollamaBaseURL: 'http://127.0.0.1:11434',

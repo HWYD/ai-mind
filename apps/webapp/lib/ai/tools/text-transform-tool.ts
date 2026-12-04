@@ -6,32 +6,12 @@ import type { ChatToolDefinition, ToolDisplayConfig } from './registry'
 const MAX_TEXT_LENGTH = 50000
 const PREVIEW_LENGTH = 120
 
-const markdownToTextSchema = z.object({
-    action: z.literal('markdown-to-text'),
+// 火山方舟等 OpenAI-compatible Provider 要求 tool parameters 顶层必须是 type=object，
+// 因此这里不用 discriminatedUnion，改为扁平对象 + action 枚举。
+export const textTransformToolSchema = z.object({
+    action: z.enum(['markdown-to-text', 'extract-links', 'extract-code-blocks', 'json-pretty']),
     text: z.string().min(1).max(MAX_TEXT_LENGTH),
 })
-
-const extractLinksSchema = z.object({
-    action: z.literal('extract-links'),
-    text: z.string().min(1).max(MAX_TEXT_LENGTH),
-})
-
-const extractCodeBlocksSchema = z.object({
-    action: z.literal('extract-code-blocks'),
-    text: z.string().min(1).max(MAX_TEXT_LENGTH),
-})
-
-const jsonPrettySchema = z.object({
-    action: z.literal('json-pretty'),
-    text: z.string().min(1).max(MAX_TEXT_LENGTH),
-})
-
-export const textTransformToolSchema = z.discriminatedUnion('action', [
-    markdownToTextSchema,
-    extractLinksSchema,
-    extractCodeBlocksSchema,
-    jsonPrettySchema,
-])
 
 function normalizeTextTransformText(text: string) {
     return text.replace(/\r\n?/g, '\n').trim()

@@ -131,6 +131,26 @@ export const modelCatalog = [
         provider: 'doubao',
         providerModel: 'deepseek-v4-pro',
     },
+    {
+        availableIn: ['development', 'production'],
+        capabilities: {
+            chat: true,
+            embedding: false,
+            jsonOutput: true,
+            reasoning: true,
+            streaming: true,
+            tasklist: true,
+            toolCalling: true,
+        },
+        contextWindowTokens: 1_000_000,
+        enabled: true,
+        family: 'deepseek',
+        id: 'deepseek/deepseek-v4.1-flash',
+        label: 'deepseek-v4.1-flash',
+        modelKey: 'deepseek-v4.1-flash',
+        provider: 'doubao',
+        providerModel: 'deepseek-v4.1-flash',
+    },
     // {
     //     availableIn: ['development', 'production'],
     //     capabilities: {

@@ -5,26 +5,31 @@ import type { ChatToolDefinition } from './registry'
 
 const DEFAULT_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
-const dateTimeNowSchema = z.object({
-    action: z.literal('now'),
-    timezone: z.string().trim().min(1).optional(),
-})
+// 火山方舟等 OpenAI-compatible Provider 要求 tool parameters 顶层必须是 type=object，
+// 因此这里不用 discriminatedUnion，改为扁平对象 + 按 action 精修必填项。
+export const datetimeToolSchema = z
+    .object({
+        action: z.enum(['now', 'add', 'weekday']),
+        amount: z.number().int().min(-10000).max(10000).optional(),
+        date: z.string().trim().min(1).optional(),
+        timezone: z.string().trim().min(1).optional(),
+        unit: z.enum(['day', 'week', 'month', 'hour', 'minute']).optional(),
+    })
+    .superRefine((value, context) => {
+        if (value.action === 'add') {
+            if (value.amount === undefined) {
+                context.addIssue({ code: 'custom', message: 'action=add 时必须提供 amount。', path: ['amount'] })
+            }
+            if (value.unit === undefined) {
+                context.addIssue({ code: 'custom', message: 'action=add 时必须提供 unit。', path: ['unit'] })
+            }
+            return
+        }
 
-const dateTimeAddSchema = z.object({
-    action: z.literal('add'),
-    date: z.string().trim().min(1).optional(),
-    amount: z.number().int().min(-10000).max(10000),
-    unit: z.enum(['day', 'week', 'month', 'hour', 'minute']),
-    timezone: z.string().trim().min(1).optional(),
-})
-
-const dateTimeWeekdaySchema = z.object({
-    action: z.literal('weekday'),
-    date: z.string().trim().min(1),
-    timezone: z.string().trim().min(1).optional(),
-})
-
-export const datetimeToolSchema = z.discriminatedUnion('action', [dateTimeNowSchema, dateTimeAddSchema, dateTimeWeekdaySchema])
+        if (value.action === 'weekday' && value.date === undefined) {
+            context.addIssue({ code: 'custom', message: 'action=weekday 时必须提供 date。', path: ['date'] })
+        }
+    })
 
 function resolveTimeZone(timezone?: string) {
     return timezone?.trim() || DEFAULT_TIMEZONE
@@ -177,12 +182,21 @@ export const datetimeTool = tool(
                 case 'now':
                     return formatNowResult(timeZone, new Date())
                 case 'add': {
+                    // 扁平 schema 下 amount/unit 是可选的，必填性由 schema 的 superRefine 保证。
+                    if (input.amount === undefined || input.unit === undefined) {
+                        throw new Error('action=add 时必须提供 amount 与 unit。')
+                    }
+
                     const sourceDate = input.date ? parseDateOrThrow(input.date) : new Date()
                     const resultDate = shiftDate(sourceDate, input.amount, input.unit)
 
                     return formatAddResult(timeZone, sourceDate, resultDate, input.amount, input.unit)
                 }
                 case 'weekday': {
+                    if (input.date === undefined) {
+                        throw new Error('action=weekday 时必须提供 date。')
+                    }
+
                     const date = parseDateOrThrow(input.date)
 
                     return formatWeekdayResult(timeZone, date)

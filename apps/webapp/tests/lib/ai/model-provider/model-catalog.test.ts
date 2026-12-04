@@ -15,6 +15,7 @@ describe('model catalog', () => {
         expect(cloudModels).toEqual([
             { family: 'deepseek', id: 'deepseek/deepseek-v4-flash', providerModel: 'deepseek-v4-flash' },
             { family: 'deepseek', id: 'deepseek/deepseek-v4-pro', providerModel: 'deepseek-v4-pro' },
+            { family: 'deepseek', id: 'deepseek/deepseek-v4.1-flash', providerModel: 'deepseek-v4.1-flash' },
             { family: 'doubao', id: 'doubao/Doubao-Seed-2.0-Code', providerModel: 'Doubao-Seed-2.0-Code' },
             { family: 'doubao', id: 'doubao/doubao-seed-2.0-pro', providerModel: 'doubao-seed-2.0-pro' },
             { family: 'doubao', id: 'doubao/doubao-seed-2.0-mini', providerModel: 'doubao-seed-2.0-mini' },

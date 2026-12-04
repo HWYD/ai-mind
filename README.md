@@ -148,6 +148,8 @@ pnpm dev
 | 只启动 Webapp 与本地数据库                   | pnpm dev:webapp:db |
 | 启动桌面宿主开发环境                         | pnpm dev:desktop   |
 
+日常开发访问 `http://localhost:3000`。需要验证构建后的镜像时，使用独立的 [本地镜像验收栈](./docs/architecture/monorepo-pnpm-turborepo-governance.md#local-image-acceptance)，访问 `http://127.0.0.1:3001`。
+
 部署、数据库和生产环境细节见 [Production Deployment](./docs/architecture/production-deployment.md)。
 
 ## 可以试试这些问题

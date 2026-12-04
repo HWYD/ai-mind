@@ -14,7 +14,7 @@ describe('model-provider config', () => {
             defaultModelId: 'ollama/qwen3-8b',
             doubao: {
                 apiKey: undefined,
-                baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+                baseURL: 'https://ark.cn-beijing.volces.com/api/plan/v3',
             },
             maxInputChars: 12000,
             ollamaContextTokens: 32768,
