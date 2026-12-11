@@ -97,7 +97,7 @@ description: 当 AI Mind 的某个 specs task / tasklist step 已经实现完成
 
 不要泛化扫描 `private-folder/plans/` 或 `private-folder/tasklists/` 来替代用户指定版本；只有用户明确要求回看草稿 / 历史过程，或当前审计目标本身就是旧工作区迁移时，才读取匹配资料。不能定位时先标记依据缺失或请用户补充。
 
-不要默认读取 `private-folder/blogs`、`private-folder/draft`、`private-folder/study`、`private-folder/assets`，除非当前 Step 明确相关。
+只有当前 Step 明确需要时，才读取相关的本地稿件或素材。
 
 不要默认读取根目录 `.tmp-*.log`；只有用户明确要求分析运行日志或失败日志时才读取。
 

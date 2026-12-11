@@ -38,11 +38,7 @@ v0.4.6 起，生产 `postgres` 必须使用 PostgreSQL 16 + `pgvector` 能力镜
 - `scripts/ops/deploy-production.ps1`
 - `scripts/ops/release-production-local.ps1`
 
-生产 secrets 不进入 git。当前本地生产 env 默认放在：
-
-```text
-D:\secrets\ai-mind\production
-```
+生产 secrets 由维护者存放在本机的仓库外目录。位置可由本机部署配置、`AI_MIND_PRODUCTION_SECRETS_DIR` 或 PowerShell 脚本的目录参数提供。
 
 服务器真实 env 默认放在：
 
@@ -233,13 +229,7 @@ PROJECT_ASSISTANT_SERVICE_MCP_TOKEN=<same-token-as-pas>
 
 ## Secrets Sync
 
-当前本地生产 env 默认目录：
-
-```text
-D:\secrets\ai-mind\production
-```
-
-用途：
+本机生产 secrets 目录用于：
 
 - 保存本地生产 env 文件。
 - 保存 TCR 登录配置。
@@ -277,6 +267,25 @@ scripts/ops/release-production-local.ps1
 scripts/ops/deploy-production.ps1
 scripts/ops/sync-production-env.ps1
 ```
+
+首次配置时，在仓库根目录创建 `.env.deploy.local.psd1`，填写部署连接信息和目录路径。Git 与 Docker 构建上下文会忽略这个文件。发布脚本会自动读取其中的数据。真实 env 文件与 SSH 私钥存放在仓库外。
+
+```powershell
+@{
+    ServerHost = '<ssh-host>'
+    User       = '<ssh-user>'
+    Key        = '<absolute-path-to-ssh-key>'
+    SecretsDir = '<absolute-path-to-secrets-directory>'
+}
+```
+
+从仓库根目录运行原来的发布命令即可。
+
+```powershell
+./scripts/ops/release-production-local.ps1 -Deploy -SyncEnv
+```
+
+配置优先级从高到低为显式参数、环境变量、本机配置文件。环境变量依次对应 `AI_MIND_DEPLOY_HOST`、`AI_MIND_DEPLOY_USER`、`AI_MIND_DEPLOY_SSH_KEY` 和 `AI_MIND_PRODUCTION_SECRETS_DIR`。直接部署或同步时可传 `-ServerHost`、`-User`、`-Key` 和 `-SecretDir`。一键发布可传 `-SecretsDir`，同步时会使用同一个目录。只构建并推送镜像时仅需要本机 secrets 目录及 TCR 配置。
 
 当前状态：
 

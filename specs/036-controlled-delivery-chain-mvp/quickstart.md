@@ -48,7 +48,7 @@ These should be rejected:
 /delivery-chain + @docs://versions/v034-langsmith-observability.md
 /delivery-chain + docs://versions/v034-langsmith-observability.md
 /delivery-chain + @specs://036-controlled-delivery-chain-mvp/spec.md
-/delivery-chain + file:///D:/code/mine/ai-mind/package.json
+/delivery-chain + file:///C:/example/requirement.md
 /delivery-chain + @demo://version-plans/v034-langsmith-observability.md
 /delivery-chain + @demo://scenarios/request-limit-banner/context.md
 /delivery-chain + @demo://scenarios/request-limit-banner/plan.sample.md

@@ -42,7 +42,7 @@
 - `specs/` 是 Level C / Level D 变更的正式 AI coding 工作区，承接 spec / plan / tasks / acceptance / decisions；版本工作区目录优先采用 `v0.4.10-feature-slug` 这类真实 semver 前缀命名。挂靠规格只有在基准版本 release closing 后或用户明确授权独立 follow-up 时才可用，规则见 `docs/architecture/spec-directory-naming.md`。
 - `docs/adr/` 和 `docs/architecture/` 是长期架构约束区，不只是展示文档。
 - `docs/versions/`、`docs/releases/`、`docs/tasklists/` 是公开展示区，不是默认开发任务源。
-- `private-folder/` 是草稿、历史、个人内部材料和博客 / 面试素材区，不是默认开发事实源。
+- `private-folder/` 用于存放本地草稿、历史记录和内部材料。
 - tasklist 的 `[x]` 是开发记录，不单独构成完成证据；仍要看 spec、实现、测试和实际 diff。
 
 ## 事实与方案正确性
@@ -103,7 +103,7 @@
 - `.specify/`：Spec Kit 风格项目治理记忆，当前保存 constitution。
 - `docs/adr/` 与 `docs/architecture/`：长期架构决策和当前架构事实。
 - `docs/versions/`、`docs/releases/`、`docs/tasklists/`：公开展示文档。
-- `private-folder/`：草稿、历史、个人内部材料、博客素材和面试素材；默认不作为正式开发事实源。
+- `private-folder/`：本地草稿、历史记录和内部材料。
 - `docs/`：公开文档同步与公开化清理。
 
 专项长文规则统一放在 `.agents/rules/`，由各层 `AGENTS.md` 引用。

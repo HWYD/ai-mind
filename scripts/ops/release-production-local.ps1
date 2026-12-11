@@ -3,7 +3,7 @@ param(
   [switch]$Deploy,
   [switch]$SyncEnv,
   [string]$Version = "",
-  [string]$SecretsDir = "D:\secrets\ai-mind\production",
+  [string]$SecretsDir = $env:AI_MIND_PRODUCTION_SECRETS_DIR,
   [string]$TcrEnvPath = ""
 )
 
@@ -122,6 +122,17 @@ function Read-RepoPackageVersion {
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $deployScriptPath = Join-Path $PSScriptRoot "deploy-production.ps1"
+
+if (!$PSBoundParameters.ContainsKey("SecretsDir") -and [string]::IsNullOrWhiteSpace($SecretsDir)) {
+  $localSettings = & "$PSScriptRoot/read-local-deploy-settings.ps1"
+  $SecretsDir = $localSettings["SecretsDir"]
+}
+
+if ([string]::IsNullOrWhiteSpace($SecretsDir)) {
+  throw "Set SecretsDir in .env.deploy.local.psd1, configure AI_MIND_PRODUCTION_SECRETS_DIR, or pass -SecretsDir."
+}
+
+$SecretsDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SecretsDir)
 
 if ([string]::IsNullOrWhiteSpace($TcrEnvPath)) {
   $TcrEnvPath = Join-Path $SecretsDir "tcr.production.env"
@@ -372,7 +383,7 @@ try {
     }
 
     if ($effectiveSyncEnv) {
-      & $deployScriptPath -SyncEnv
+      & $deployScriptPath -SyncEnv -SecretDir $SecretsDir
     }
     else {
       & $deployScriptPath

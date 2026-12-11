@@ -1,13 +1,39 @@
 param(
-  [string]$ServerHost = "106.55.149.137",
-  [string]$User = "deploy",
+  [string]$ServerHost = $env:AI_MIND_DEPLOY_HOST,
+  [string]$User = $env:AI_MIND_DEPLOY_USER,
   [int]$Port = 22,
-  [string]$Key = "$env:USERPROFILE\.ssh\ai_mind_deploy_ed25519",
-  [string]$SecretDir = "D:\secrets\ai-mind\production",
+  [string]$Key = $env:AI_MIND_DEPLOY_SSH_KEY,
+  [string]$SecretDir = $env:AI_MIND_PRODUCTION_SECRETS_DIR,
   [string]$RemoteRoot = "/srv/ai-mind"
 )
 
 $ErrorActionPreference = "Stop"
+
+$localSettings = & "$PSScriptRoot/read-local-deploy-settings.ps1"
+if (!$PSBoundParameters.ContainsKey("ServerHost") -and [string]::IsNullOrWhiteSpace($ServerHost)) {
+  $ServerHost = $localSettings["ServerHost"]
+}
+if (!$PSBoundParameters.ContainsKey("User") -and [string]::IsNullOrWhiteSpace($User)) {
+  $User = $localSettings["User"]
+}
+if (!$PSBoundParameters.ContainsKey("Key") -and [string]::IsNullOrWhiteSpace($Key)) {
+  $Key = $localSettings["Key"]
+}
+if (!$PSBoundParameters.ContainsKey("SecretDir") -and [string]::IsNullOrWhiteSpace($SecretDir)) {
+  $SecretDir = $localSettings["SecretsDir"]
+}
+
+if ([string]::IsNullOrWhiteSpace($ServerHost) -or [string]::IsNullOrWhiteSpace($User) -or [string]::IsNullOrWhiteSpace($Key)) {
+  throw "Set ServerHost, User and Key in .env.deploy.local.psd1, configure AI_MIND_DEPLOY_HOST, AI_MIND_DEPLOY_USER and AI_MIND_DEPLOY_SSH_KEY, or pass -ServerHost, -User and -Key."
+}
+
+if (!(Test-Path -LiteralPath $Key -PathType Leaf)) {
+  throw "The configured SSH key file does not exist."
+}
+
+if ([string]::IsNullOrWhiteSpace($SecretDir)) {
+  throw "Set SecretsDir in .env.deploy.local.psd1, configure AI_MIND_PRODUCTION_SECRETS_DIR, or pass -SecretDir."
+}
 
 $files = @(
   @{
@@ -37,7 +63,7 @@ Write-Host "Checking local production env files..."
 foreach ($file in $files) {
   $localPath = Join-Path $SecretDir $file.Local
 
-  if (!(Test-Path $localPath)) {
+  if (!(Test-Path -LiteralPath $localPath -PathType Leaf)) {
     throw "Missing local file: $localPath"
   }
 

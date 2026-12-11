@@ -76,11 +76,7 @@ docs/architecture/production-deployment.md
 
 ## Secrets 边界
 
-默认本地生产 secrets 目录是：
-
-```text
-D:\secrets\ai-mind\production
-```
+本地生产 secrets 存放在仓库外。按生产部署文档，通过本机部署配置、`AI_MIND_PRODUCTION_SECRETS_DIR` 或 PowerShell 脚本的目录参数指定位置。
 
 规则：
 
