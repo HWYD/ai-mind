@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { createAgentRunOwnerSessionHash } from '@/lib/ai/agent-runs/ownership'
 import {
     buildChatConversationThreadId,
     CHAT_CONVERSATION_REGISTRY_LIMIT,
@@ -8,6 +9,13 @@ import {
     createConversationRegistryService,
     DEFAULT_CHAT_CONVERSATION_TITLE,
 } from '@/lib/ai/runtime/chat-memory'
+
+const deleteCompletedMessages = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ai/messages/completed-assistant-message-store', () => ({
+    CompletedAssistantMessageStore: class {
+        deleteForConversation = deleteCompletedMessages
+    },
+}))
 
 const env = {
     AI_MIND_AGENT_RUN_SESSION_SECRET: 'test-secret-with-at-least-thirty-two-characters',
@@ -271,6 +279,26 @@ describe('runtime/chat-memory conversation registry', () => {
             restored: false,
         })
         await expect(service.getConversation(sessionId, 'conv-b')).resolves.toBeNull()
+    })
+
+    it('checks ownership before deleting completed answers and keeps the conversation retryable on database failure', async () => {
+        const service = createConversationRegistryService({ checkpointMode: 'memory' }, { ...env, DATABASE_URL: 'postgresql://localhost' })
+        const sessionId = 'registry-completed-answers-session'
+        const conversationId = 'conv-retry'
+        await service.createConversation(sessionId, { conversationId })
+        await expect(service.deleteConversation('another-session', conversationId)).rejects.toBeInstanceOf(
+            ConversationRegistryNotFoundError
+        )
+        expect(deleteCompletedMessages).not.toHaveBeenCalled()
+
+        deleteCompletedMessages.mockRejectedValueOnce(new Error('database unavailable'))
+        await expect(service.deleteConversation(sessionId, conversationId)).rejects.toThrow('database unavailable')
+        expect(deleteCompletedMessages).toHaveBeenCalledWith({
+            ownerSessionHash: createAgentRunOwnerSessionHash(sessionId, env),
+            conversationId,
+        })
+        await expect(service.getConversation(sessionId, conversationId)).resolves.toMatchObject({ id: conversationId })
+        await expect(service.deleteConversation(sessionId, conversationId)).resolves.toMatchObject({ conversations: [] })
     })
 
     it('enters an empty draft after deleting the last conversation', async () => {

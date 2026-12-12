@@ -5,8 +5,15 @@ import type { NextRequest } from 'next/server'
 import { createAgentRunOwnerSessionHash } from '@/lib/ai/agent-runs'
 import { resolveSessionId } from '@/lib/ai/rate-limit'
 import { createSafeStreamDiagnostics, RESUMABLE_STREAM_ACCEPT, type StreamEventEnvelopeDto } from '@/lib/ai/stream-recovery/contracts'
-import type { ReplayStreamEventsResult, StreamRunRecord } from '@/lib/ai/stream-recovery/stream-event-store'
+import { RedisStreamEventStore } from '@/lib/ai/stream-recovery/redis-stream-event-store'
+import {
+    getSharedRuntimeEventCircuit,
+    maxRuntimeEventBytesPerRun,
+    type ReplayRuntimeEventsResult,
+} from '@/lib/ai/stream-recovery/runtime-event-store'
+import type { StreamRunRecord } from '@/lib/ai/stream-recovery/stream-event-store'
 import { StreamEventStore, StreamEventStoreError } from '@/lib/ai/stream-recovery/stream-event-store'
+import { getSharedStreamExecutionCoordinator } from '@/lib/ai/stream-recovery/stream-execution-coordinator'
 import { StreamRunService, StreamRunServiceError } from '@/lib/ai/stream-recovery/stream-run-service'
 
 export const runtime = 'nodejs'
@@ -17,6 +24,7 @@ const streamRecoveryPollIntervalMs = 500
 const terminalRunStatuses = new Set(['completed', 'failed', 'cancelled', 'rejected', 'version_mismatch'])
 let streamRunService: StreamRunService | undefined
 let streamEventStore: StreamEventStore | undefined
+let redisStreamEventStore: RedisStreamEventStore | undefined
 
 function getStreamRunService() {
     streamRunService ??= new StreamRunService()
@@ -67,7 +75,7 @@ function parseCursor(request: NextRequest): { after: number } | Response {
     const rawAfter = headerAfter || queryAfter || '0'
     const after = Number(rawAfter)
 
-    if (!Number.isInteger(after) || after < 0) {
+    if (!Number.isSafeInteger(after) || after < 0) {
         return Response.json(
             {
                 code: 'INVALID_CURSOR',
@@ -151,6 +159,7 @@ function mapRecoveryError(
                 }),
                 error: error.message,
                 earliestRetainedSequence: error instanceof StreamEventStoreError ? error.earliestRetainedSequence : undefined,
+                finalState: finalState?.finalState,
                 lastSequence: finalState?.lastSequence,
                 publicFailureMessage: finalState?.publicFailureMessage,
                 recoveryUnavailable: true,
@@ -178,15 +187,16 @@ function isTerminalRun(run: Pick<StreamRunRecord, 'status' | 'terminalSequence'>
     return run.terminalSequence != null || terminalRunStatuses.has(run.status)
 }
 
-function hasTerminalEvent(events: StreamEventEnvelopeDto[]) {
-    return events.some(event => event.terminal === true)
+type ReplayBatch = {
+    events: StreamEventEnvelopeDto[]
+    done: boolean
 }
 
 function createLiveReplayStream(input: {
     after: number
-    initialReplay: ReplayStreamEventsResult
-    ownerSessionHash: string
-    runId: string
+    initialReplay: ReplayBatch
+    readMore: (after: number) => Promise<ReplayBatch>
+    onPollFailure?: () => Promise<void>
 }): ReadableStream<Uint8Array> {
     let closeRef: (() => void) | undefined
 
@@ -257,25 +267,26 @@ function createLiveReplayStream(input: {
 
                 polling = true
                 try {
-                    const replay = await getStreamEventStore().replayEvents({
-                        after: lastSequence,
-                        ownerSessionHash: input.ownerSessionHash,
-                        runId: input.runId,
-                    })
+                    const replay = await input.readMore(lastSequence)
 
                     writeEvents(replay.events)
-                    if (!closed && replay.events.length === 0 && isTerminalRun(replay.run)) {
+                    if (replay.done) {
                         close()
                     }
                 } catch (error) {
-                    fail(error)
+                    if (input.onPollFailure) {
+                        close()
+                        void input.onPollFailure()
+                    } else {
+                        fail(error)
+                    }
                 } finally {
                     polling = false
                 }
             }
 
             writeEvents(input.initialReplay.events)
-            if (closed || hasTerminalEvent(input.initialReplay.events) || isTerminalRun(input.initialReplay.run)) {
+            if (closed || input.initialReplay.done) {
                 close()
                 return
             }
@@ -302,6 +313,117 @@ function createLiveReplayStream(input: {
     })
 }
 
+async function createRedisReplayResponse(input: { after: number; run: StreamRunRecord; ownerSessionHash: string; setCookie?: string }) {
+    const { after, run, ownerSessionHash, setCookie } = input
+    const runId = run.id
+    const circuit = getSharedRuntimeEventCircuit()
+    const coordinator = getSharedStreamExecutionCoordinator()
+    const markDegraded = async () => {
+        if (circuit.degradeRun(runId)) {
+            // 持有 Run 的写侧会持久化降级，恢复侧只处理本进程不再持有的 Run。
+            return
+        }
+        await getStreamRunService()
+            .markReplayDegraded({ ownerSessionHash, runId })
+            .catch(() => undefined)
+    }
+    const isDegraded = () => run.replayState === 'degraded' || circuit.getRunState(runId) === 'degraded'
+    const readReplay = async (cursor: number): Promise<ReplayRuntimeEventsResult> => {
+        if (isDegraded()) {
+            return { status: 'unavailable' }
+        }
+
+        redisStreamEventStore ??= new RedisStreamEventStore()
+        const replay = await redisStreamEventStore.replayEvents({ after: cursor, runId })
+        if (isDegraded()) {
+            return { status: 'unavailable' }
+        }
+        if (replay.status === 'available') {
+            let terminalRun = run
+            if (replay.terminal?.terminalState === 'completed' && !isTerminalRun(run)) {
+                terminalRun = await getStreamRunService().validateCursor({ after: cursor, ownerSessionHash, runId })
+                if (terminalRun.status !== 'completed' || terminalRun.replayState === 'degraded' || isDegraded()) {
+                    return { status: 'unavailable' }
+                }
+            }
+            if (
+                replay.terminal
+                    ? isTerminalRun(terminalRun) &&
+                      (replay.terminal.sequence !== terminalRun.terminalSequence || replay.terminal.terminalState !== terminalRun.status)
+                    : !coordinator.isExecutionActive(runId)
+            ) {
+                return { status: 'unavailable' }
+            }
+        }
+        if (replay.status === 'expired' && replay.reason === 'missing' && !isTerminalRun(run)) {
+            // 重连可能早于模型的第一个事件，此时游标为 0 且 Run 仍在执行。
+            return cursor === 0 && coordinator.isExecutionActive(runId)
+                ? { status: 'available', events: [], payloadBytes: 0 }
+                : { status: 'unavailable' }
+        }
+        return replay
+    }
+
+    const initialReplay = await readReplay(after)
+    if (initialReplay.status === 'cursor_ahead') {
+        return mapRecoveryError(new StreamRunServiceError('CURSOR_AHEAD', 'Stream cursor is ahead of the retained events.'), {
+            canRestart: false,
+            canRetrieveFinalState: false,
+            lastSequence: initialReplay.lastSequence,
+            runId,
+            status: run.status,
+            terminalSequence: run.terminalSequence,
+        })
+    }
+
+    if (initialReplay.status !== 'available') {
+        if (initialReplay.status === 'unavailable' && !isDegraded()) {
+            await markDegraded()
+        }
+        const finalState = await getStreamRunService().getSafeFinalState({ ownerSessionHash, runId })
+        if (finalState.finalState || (initialReplay.status === 'expired' && (initialReplay.reason === 'trimmed' || isTerminalRun(run)))) {
+            return mapRecoveryError(
+                new StreamEventStoreError('CURSOR_EXPIRED', 'The requested stream events are no longer available.', {
+                    earliestRetainedSequence: initialReplay.status === 'expired' ? initialReplay.earliestRetainedSequence : undefined,
+                }),
+                finalState
+            )
+        }
+
+        return Response.json(
+            {
+                code: 'STREAM_SERVICE_UNAVAILABLE',
+                diagnostics: createSafeStreamDiagnostics({
+                    errorCode: 'RECOVERY_UNAVAILABLE',
+                    retryable: false,
+                    runId,
+                    status: finalState.status,
+                }),
+                error: 'The interrupted answer cannot be resumed right now.',
+                recoveryUnavailable: true,
+                runId,
+                runStatus: finalState.status,
+            },
+            { status: 503 }
+        )
+    }
+
+    let replayBytes = initialReplay.payloadBytes
+    const body = createLiveReplayStream({
+        after,
+        initialReplay: { events: initialReplay.events, done: Boolean(initialReplay.terminal) },
+        readMore: async cursor => {
+            const replay = await readReplay(cursor)
+            if (replay.status !== 'available' || (replayBytes += replay.payloadBytes) > maxRuntimeEventBytesPerRun) {
+                throw new Error('Redis replay became unavailable.')
+            }
+            return { events: replay.events, done: Boolean(replay.terminal) }
+        },
+        onPollFailure: markDegraded,
+    })
+    return new Response(body, { headers: createStreamHeaders(setCookie) })
+}
+
 export async function GET(request: NextRequest, context: { params: { runId: string } | Promise<{ runId: string }> }) {
     let ownerSessionHash: string | undefined
     let runIdForFinalState: string | undefined
@@ -317,13 +439,17 @@ export async function GET(request: NextRequest, context: { params: { runId: stri
         }
 
         const { sessionId, setCookie } = resolveSessionId(request.cookies)
-        ownerSessionHash = createAgentRunOwnerSessionHash(sessionId)
-        await getStreamRunService().validateCursor({
+        const owner = createAgentRunOwnerSessionHash(sessionId)
+        ownerSessionHash = owner
+        const run = await getStreamRunService().validateCursor({
             after: cursor.after,
             ownerSessionHash,
             protocolVersion: 1,
             runId,
         })
+        if (run.eventBackend === 'redis') {
+            return await createRedisReplayResponse({ after: cursor.after, run, ownerSessionHash, setCookie })
+        }
         const initialReplay = await getStreamEventStore().replayEvents({
             after: cursor.after,
             ownerSessionHash,
@@ -331,9 +457,11 @@ export async function GET(request: NextRequest, context: { params: { runId: stri
         })
         const body = createLiveReplayStream({
             after: cursor.after,
-            initialReplay,
-            ownerSessionHash,
-            runId,
+            initialReplay: { events: initialReplay.events, done: isTerminalRun(initialReplay.run) },
+            readMore: async after => {
+                const replay = await getStreamEventStore().replayEvents({ after, ownerSessionHash: owner, runId })
+                return { events: replay.events, done: replay.events.length === 0 && isTerminalRun(replay.run) }
+            },
         })
 
         return new Response(body, {

@@ -21,10 +21,14 @@ const streamRunMocks = vi.hoisted(() => {
 
     return {
         getSafeFinalStateMock: vi.fn(),
+        markReplayDegradedMock: vi.fn(),
         MockStreamRunServiceError,
         validateCursorMock: vi.fn(),
     }
 })
+const redisReplayMock = vi.hoisted(() => vi.fn())
+const getRedisRunStateMock = vi.hoisted(() => vi.fn())
+const isExecutionActiveMock = vi.hoisted(() => vi.fn())
 const streamEventMocks = vi.hoisted(() => {
     class MockStreamEventStoreError extends Error {
         readonly code: string
@@ -49,9 +53,24 @@ vi.mock('@/lib/ai/rate-limit', () => ({
 vi.mock('@/lib/ai/stream-recovery/stream-run-service', () => ({
     StreamRunService: class StreamRunServiceMock {
         getSafeFinalState = streamRunMocks.getSafeFinalStateMock
+        markReplayDegraded = streamRunMocks.markReplayDegradedMock
         validateCursor = streamRunMocks.validateCursorMock
     },
     StreamRunServiceError: streamRunMocks.MockStreamRunServiceError,
+}))
+
+vi.mock('@/lib/ai/stream-recovery/redis-stream-event-store', () => ({
+    RedisStreamEventStore: class {
+        replayEvents = redisReplayMock
+    },
+}))
+
+vi.mock('@/lib/ai/stream-recovery/runtime-event-store', () => ({
+    getSharedRuntimeEventCircuit: () => ({ getRunState: getRedisRunStateMock, degradeRun: vi.fn() }),
+}))
+
+vi.mock('@/lib/ai/stream-recovery/stream-execution-coordinator', () => ({
+    getSharedStreamExecutionCoordinator: () => ({ isExecutionActive: isExecutionActiveMock }),
 }))
 
 vi.mock('@/lib/ai/stream-recovery/stream-event-store', () => ({
@@ -86,6 +105,9 @@ async function readNextTextChunk(response: Response) {
 describe('GET /api/chat/runs/[runId]/stream', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+        getRedisRunStateMock.mockReturnValue('available')
+        isExecutionActiveMock.mockReturnValue(true)
+        streamRunMocks.markReplayDegradedMock.mockResolvedValue(undefined)
         process.env.AI_MIND_AGENT_RUN_SESSION_SECRET = 'test-secret-with-at-least-32-characters'
         streamRunMocks.validateCursorMock.mockResolvedValue({
             id: 'run_1',
@@ -192,6 +214,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         const forbiddenBody = await forbidden.json()
 
         expect(forbidden.status).toBe(403)
+        expect(redisReplayMock).not.toHaveBeenCalled()
         expect(forbiddenBody).toMatchObject({
             code: 'STREAM_RUN_FORBIDDEN',
             diagnostics: expect.objectContaining({
@@ -218,6 +241,101 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
                 retryable: false,
             }),
         })
+    })
+
+    it('uses Redis for a live chat even when the cursor is ahead of PostgreSQL', async () => {
+        vi.useFakeTimers()
+        streamRunMocks.validateCursorMock.mockResolvedValue({
+            id: 'run_1',
+            eventBackend: 'redis',
+            lastSequence: 0,
+            replayState: 'available',
+            retentionUntil: new Date(0),
+            status: 'running',
+            terminalSequence: null,
+        })
+        const nextEvent = {
+            eventId: 'evt_2',
+            eventKind: 'chunk',
+            payload: { delta: 'next', partId: 'answer', type: 'text-delta' },
+            protocolVersion: 1,
+            runId: 'run_1',
+            sequence: 2,
+        }
+        redisReplayMock
+            .mockResolvedValueOnce({ status: 'available', events: [nextEvent], payloadBytes: 100 })
+            .mockResolvedValueOnce({ status: 'unavailable' })
+
+        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+        expect(response.status).toBe(200)
+        expect(streamEventMocks.replayEventsMock).not.toHaveBeenCalled()
+        expect(redisReplayMock).toHaveBeenCalledWith({ after: 1, runId: 'run_1' })
+        const reader = response.body!.getReader()
+        expect((await reader.read()).value).toEqual(new TextEncoder().encode(`${JSON.stringify(nextEvent)}\n`))
+        await vi.advanceTimersByTimeAsync(500)
+        await expect(reader.read()).resolves.toMatchObject({ done: true })
+        expect(redisReplayMock).toHaveBeenLastCalledWith({ after: 2, runId: 'run_1' })
+        expect(streamRunMocks.markReplayDegradedMock).toHaveBeenCalledWith({ ownerSessionHash: expect.any(String), runId: 'run_1' })
+    })
+
+    it('returns the saved answer when its Redis replay is gone, even after the Run expires', async () => {
+        streamRunMocks.validateCursorMock.mockResolvedValue({
+            id: 'run_1',
+            eventBackend: 'redis',
+            lastSequence: 3,
+            replayState: 'available',
+            retentionUntil: new Date(0),
+            status: 'completed',
+            terminalSequence: 3,
+        })
+        const finalState = {
+            status: 'completed',
+            source: 'postgres',
+            message: {
+                id: 'answer',
+                role: 'assistant',
+                parts: [{ type: 'text', text: 'The final answer.', format: 'markdown' }],
+                createdAt: '2026-10-01T00:00:00.000Z',
+            },
+        }
+        redisReplayMock.mockResolvedValueOnce({ status: 'expired', reason: 'missing' })
+        streamRunMocks.getSafeFinalStateMock.mockResolvedValueOnce({
+            canRestart: true,
+            canRetrieveFinalState: true,
+            finalState,
+            lastSequence: 3,
+            runId: 'run_1',
+            status: 'completed',
+            terminalSequence: 3,
+        })
+
+        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+
+        expect(response.status).toBe(410)
+        await expect(response.json()).resolves.toMatchObject({ code: 'CURSOR_EXPIRED', finalState })
+    })
+
+    it.each(['degraded', 'stale'] as const)('returns an explicit 503 for a %s active Redis Run', async state => {
+        streamRunMocks.validateCursorMock.mockResolvedValue({
+            id: 'run_1',
+            eventBackend: 'redis',
+            replayState: state === 'degraded' ? 'degraded' : 'available',
+            status: 'running',
+            terminalSequence: null,
+        })
+        streamRunMocks.getSafeFinalStateMock.mockResolvedValue({ runId: 'run_1', status: 'running' })
+        isExecutionActiveMock.mockReturnValue(false)
+        redisReplayMock.mockResolvedValue({ status: 'available', events: [], payloadBytes: 0 })
+
+        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+
+        expect(response.status).toBe(503)
+        await expect(response.json()).resolves.toMatchObject({
+            code: 'STREAM_SERVICE_UNAVAILABLE',
+            diagnostics: { errorCode: 'RECOVERY_UNAVAILABLE', retryable: false, status: 'running' },
+        })
+        expect(redisReplayMock).toHaveBeenCalledTimes(state === 'degraded' ? 0 : 1)
+        expect(streamRunMocks.markReplayDegradedMock).toHaveBeenCalledTimes(state === 'degraded' ? 0 : 1)
     })
 
     it('maps cursor ahead and expired errors to permanent recovery responses', async () => {

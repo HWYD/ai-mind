@@ -6,6 +6,35 @@
 name: ai-mind-production
 
 services:
+  redis:
+    image: ${AI_MIND_REDIS_IMAGE:?AI_MIND_REDIS_IMAGE must reference a TCR digest}
+    platform: linux/amd64
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    restart: unless-stopped
+    networks: [replay]
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=16m
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./redis/users.production.acl:/usr/local/etc/redis/users.acl:ro
+    secrets:
+      - redis_health
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /run/secrets/redis_health)" redis-cli --user ai-mind-health ping 2>/dev/null | grep -qx PONG
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: 3
+
   postgres:
     image: ${AI_MIND_POSTGRES_IMAGE?AI_MIND_POSTGRES_IMAGE is required}:${AI_MIND_POSTGRES_IMAGE_TAG?AI_MIND_POSTGRES_IMAGE_TAG is required}
     env_file:
@@ -68,6 +97,8 @@ services:
           memory: 128M
 
   webapp:
+    # Redis 不可用时仍允许页面接收回答。
+    networks: [default, replay]
     image: ${AI_MIND_WEBAPP_IMAGE?AI_MIND_WEBAPP_IMAGE is required}:${AI_MIND_IMAGE_TAG?AI_MIND_IMAGE_TAG is required}
     depends_on:
       postgres:
@@ -111,3 +142,11 @@ services:
 
 volumes:
   ai-mind-postgres-data:
+
+networks:
+  replay:
+    internal: true
+
+secrets:
+  redis_health:
+    file: ./env/redis-health.secret

@@ -81,10 +81,13 @@ function Write-ReleaseEnvFile {
   param(
     [Parameter(Mandatory = $true)][string]$Path,
     [Parameter(Mandatory = $true)][string]$Registry,
-    [Parameter(Mandatory = $true)][string]$Namespace
+    [Parameter(Mandatory = $true)][string]$Namespace,
+    [Parameter(Mandatory = $true)][string]$RedisImage
   )
 
   $releaseEnv = @(
+    "AI_MIND_REDIS_IMAGE=$RedisImage",
+    "AI_MIND_REDIS_VERSION=7.2.16-bookworm",
     "AI_MIND_POSTGRES_IMAGE=$Registry/$Namespace/ai-mind-postgres-pgvector",
     "AI_MIND_POSTGRES_IMAGE_TAG=production",
     "AI_MIND_WEBAPP_IMAGE=$Registry/$Namespace/ai-mind-webapp",
@@ -295,11 +298,6 @@ try {
   $webappImage = "$tcrRegistry/$tcrNamespace/ai-mind-webapp:production"
   $projectAssistantServiceImage = "$tcrRegistry/$tcrNamespace/ai-mind-project-assistant-service:production"
 
-  Write-Stage "Write local release metadata"
-  $releaseEnvPath = Join-Path $SecretsDir ".release.env"
-  Write-ReleaseEnvFile -Path $releaseEnvPath -Registry $tcrRegistry -Namespace $tcrNamespace
-  Write-Host "Release env updated: $releaseEnvPath"
-
   Write-Stage "Build postgres pgvector"
   $postgresBuildArguments = @(
     "buildx",
@@ -360,6 +358,9 @@ try {
     -Arguments $projectAssistantServiceBuildArguments `
     -FailureMessage "Project Assistant Service image build failed."
 
+  Write-Stage "Mirror Redis to TCR"
+  $redisImage = & "$PSScriptRoot/publish-redis.ps1" -Repository "$tcrRegistry/$tcrNamespace/ai-mind-redis" -Tag "sha-$commitShaShort"
+
   Write-Stage "Push postgres pgvector"
   Invoke-NativeCommand `
     -FilePath "docker" `
@@ -375,6 +376,11 @@ try {
     -Arguments @("push", $projectAssistantServiceImage) `
     -FailureMessage "Project Assistant Service image push failed."
 
+  Write-Stage "Write local release metadata"
+  $releaseEnvPath = Join-Path $SecretsDir ".release.env"
+  Write-ReleaseEnvFile -Path $releaseEnvPath -Registry $tcrRegistry -Namespace $tcrNamespace -RedisImage $redisImage
+  Write-Host "Release env updated: $releaseEnvPath"
+
   if ($Deploy) {
     Write-Stage "Optional deploy"
 
@@ -386,7 +392,7 @@ try {
       & $deployScriptPath -SyncEnv -SecretDir $SecretsDir
     }
     else {
-      & $deployScriptPath
+      & $deployScriptPath -RedisImage $redisImage
     }
   }
 

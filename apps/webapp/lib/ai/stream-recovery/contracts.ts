@@ -7,7 +7,11 @@ import {
 } from '@ai-mind/stream-core/protocol'
 import { z } from 'zod'
 
-import { chatStreamEventEnvelopeSchema as streamEventEnvelopeSchema, streamLifecyclePayloadSchema } from '@/lib/ai/stream-chunk-schema'
+import {
+    chatStreamEventEnvelopeSchema as streamEventEnvelopeSchema,
+    publicSourceRecordSchema,
+    streamLifecyclePayloadSchema,
+} from '@/lib/ai/stream-chunk-schema'
 
 export const RESUMABLE_STREAM_ACCEPT = `application/x-ndjson; profile="${streamProtocolProfile}"`
 
@@ -52,6 +56,58 @@ export const streamApiErrorCodes = [
 
 export const streamApiErrorCodeSchema = z.enum(streamApiErrorCodes)
 
+const secretLikePatterns = [
+    /\bbearer\s+(?!\[redacted\])[a-z0-9._-]+\b/i,
+    /\bsk-(?!\[redacted\])[a-z0-9_-]{8,}\b/i,
+    /\b(?:[a-z0-9]+_)*api[_-]?key\s*[:=]\s*(?!\[redacted\])[^\s,;]+/i,
+]
+const completedDisplayString = z
+    .string()
+    .refine(value => value.trim().length > 0 && !secretLikePatterns.some(pattern => pattern.test(value)))
+
+export const completedAssistantPartsSchema = z
+    .array(
+        z.discriminatedUnion('type', [
+            z
+                .object({
+                    id: completedDisplayString.optional(),
+                    type: z.literal('text'),
+                    text: completedDisplayString,
+                    format: z.literal('markdown'),
+                })
+                .strict(),
+            z
+                .object({
+                    id: completedDisplayString,
+                    type: z.literal('tool'),
+                    toolName: completedDisplayString,
+                    title: completedDisplayString.optional(),
+                    action: completedDisplayString.optional(),
+                    status: z.literal('completed'),
+                    input: z.literal(''),
+                    sources: z.array(publicSourceRecordSchema).max(5).optional(),
+                })
+                .strict(),
+        ])
+    )
+    .min(1)
+    .refine(parts => parts.some(part => part.type === 'text'), { message: 'A completed answer requires public text.' })
+
+export const completedRunFinalStateSchema = z
+    .object({
+        status: z.literal('completed'),
+        source: z.literal('postgres'),
+        message: z
+            .object({
+                id: z.string().trim().min(1),
+                role: z.literal('assistant'),
+                parts: completedAssistantPartsSchema,
+                createdAt: z.string().datetime({ offset: true }),
+            })
+            .strict(),
+    })
+    .strict()
+
 export const safeStreamDiagnosticsSchema = z
     .object({
         diagnosticId: z.string().trim().min(1).max(128),
@@ -60,7 +116,7 @@ export const safeStreamDiagnosticsSchema = z
         eventId: z.string().trim().min(1).optional(),
         sequence: z.number().int().positive().optional(),
         status: streamRunStatusSchema.optional(),
-        errorCode: streamApiErrorCodeSchema.optional(),
+        errorCode: z.union([streamApiErrorCodeSchema, z.literal('RECOVERY_UNAVAILABLE')]).optional(),
         retryable: z.boolean(),
     })
     .strict()
@@ -71,6 +127,7 @@ export const streamApiErrorResponseSchema = z
         error: z.string().trim().min(1).max(512).optional(),
         message: z.string().trim().min(1).max(512).optional(),
         diagnostics: safeStreamDiagnosticsSchema,
+        finalState: completedRunFinalStateSchema.optional(),
         canRestart: z.boolean().optional(),
         canRetrieveFinalState: z.boolean().optional(),
         earliestRetainedSequence: z.number().int().positive().optional(),
@@ -84,6 +141,10 @@ export const streamApiErrorResponseSchema = z
     .strict()
     .refine(value => Boolean(value.error ?? value.message), {
         message: 'A public stream error response must include error or message.',
+    })
+    .refine(value => !value.finalState || (value.code === 'CURSOR_EXPIRED' && value.runStatus === 'completed'), {
+        message: 'Completed final state is only valid for an expired completed run.',
+        path: ['finalState'],
     })
 
 export const streamReplayDescriptorSchema = z
@@ -115,6 +176,7 @@ export const streamRetryPolicy = {
 
 export type StreamApiErrorCode = z.infer<typeof streamApiErrorCodeSchema>
 export type StreamApiErrorResponse = z.infer<typeof streamApiErrorResponseSchema>
+export type CompletedRunFinalState = z.infer<typeof completedRunFinalStateSchema>
 export type StreamCursor = z.infer<typeof streamCursorSchema>
 export type StreamEventEnvelopeDto = z.infer<typeof streamEventEnvelopeSchema>
 export type StreamReplayDescriptor = z.infer<typeof streamReplayDescriptorSchema>

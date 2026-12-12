@@ -178,6 +178,7 @@ describe('POST /api/chat/conversations', () => {
 describe('DELETE /api/chat/conversations', () => {
     beforeEach(() => {
         vi.restoreAllMocks()
+        vi.stubEnv('DATABASE_URL', '')
         vi.stubEnv('AI_MIND_AGENT_RUN_SESSION_SECRET', env.AI_MIND_AGENT_RUN_SESSION_SECRET)
     })
 

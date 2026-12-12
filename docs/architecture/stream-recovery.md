@@ -2,6 +2,8 @@
 
 ## Summary
 
+v0.6.3 起，新建普通聊天使用 Redis Streams 暂存公开事件，PostgreSQL 保存完成的回答和运行元数据。旧 Run、Tasklist、Delivery 和 Image 继续从 PostgreSQL 回放。恢复请求按 Run 创建时记录的 `eventBackend` 分流。
+
 v0.4.10 为 AI Mind 的三类当前 NDJSON 流增加 resumable recovery：
 
 - ordinary chat；
@@ -74,11 +76,16 @@ cursor 使用已经成功应用到 UI 的最后一个 `sequence`。客户端规�
 
 ## Persistence Model
 
-数据库中有三类记录：
+PostgreSQL 中有四类记录：
 
 - `StreamRequest`：owner session + idempotency key + request fingerprint -> run；
 - `StreamRun`：run kind、owner、status、lastSequence、terminalSequence、retention、executionOwnerId、cancelRequestedAt；
-- `StreamEvent`：runId + sequence + public envelope payload。
+- `StreamEvent` 保存旧 Run 与专用流的逐事件记录。
+- `CompletedAssistantMessage` 保存普通聊天已完成的公开回答。回答和 Run 完成状态在同一事务提交，随后才发送成功终态。保存失败时页面保留已收到的文字并提示失败。
+
+普通聊天事件先通过公开协议校验，再以 `sequence-0` 写入 Redis。每次追加都在同一事务内设置绝对过期时间，活动期按 Run 创建时刻加 900 秒计算，成功写入终态后保留 600 秒。每个 Run 最多接纳 2 MiB，按约 20,000 条裁剪。握手预算 250 ms，命令预算 100 ms。故障后当前连接继续接收内容，该 Run 停止补流写入。熔断器按 5、10、20、30 秒退避探测，连续三次健康采样后允许新 Run 使用 Redis。
+
+恢复前先验证 owner。Redis 回放以实际末条事件确定上限，每页 32 条。游标超前返回 409，已降级的活动 Run 返回 503。已完成且回放不可用时返回 410 和 `finalState.message`，页面以完整答案替换部分文字。此时短期事件过期不影响读取。删除会话时，服务按 owner 和 conversation 清理已提交的普通回答及关联 Run，旧 Run ID 随即失效。其他页面仍在执行的聊天不会被取消。
 
 默认 retention boundary：
 
@@ -152,16 +159,16 @@ v0.4.12 将 `image_generation` 加入 StreamRun kind。它沿用同一 owner ses
 
 ## Convergence Clarifications
 
-- Event retention is rolling per event (`appendTime + 10 minutes`); active runs extend their run boundary on every new append. Replay filters expired events and returns explicit `CURSOR_EXPIRED` guidance when a cursor is behind the retained boundary or count limit.
+- PostgreSQL-backed events use rolling retention (`appendTime + 10 minutes`). Redis-backed events use the fixed windows described above.
 - `StreamRun.agentRunId` is nullable for generic streams, but Tasklist associations use a foreign key and unique index. The association is written explicitly after `AgentRun` creation and is never inferred from an arbitrary event.
 - Cancel is a durable intent. The route does not project a terminal status before the executor stops; the existing optimistic client aborts local reading/retry immediately without a visible cancelling state.
 - Same-page reconnect is supported. Refresh/close does not reattach an active subscription; persisted final conversation results remain readable through normal hydration.
 
 # v0.6.0 Durable Projection And Backpressure
 
-Generic chat 和现有可恢复 stream 共用 `StreamEventStore`。`StreamEventProjector.projectChunks()` 将安全 public chunks 作为一个 batch 交给 `appendEvents()`；单 transaction lock 一次、连续分配 sequence、批量 insert、更新 StreamRun 一次，terminal 只能是 batch 最后一项。数据库提交成功前不向当前 writer 投递。
+v0.6.3 起，`StreamEventStore` 的批量 PostgreSQL 写入用于专用流。普通聊天通过 `projectRuntimeEvent()` 校验公开事件，在 Redis 写入成功或明确降级后按序投递。
 
-`DurableStreamProjectionBuffer` 对每个 Run 做 40ms/256-char microbatch，首个 text delta、结构事件和 terminal 强制 flush。pending queue 的高水位为 64 items/256KiB，低水位为 32 items/128KiB；高水位时 producer 等待，取消、截止或 projection failure 会唤醒 waiter 并清理 timer/listener。SSE disconnect 只关闭当前 writer，run-scoped signal 继续执行，之后可由 cursor replay 恢复。
+`DurableStreamProjectionBuffer` 对每个 Run 做 40ms/256-char microbatch，首个 text delta、结构事件和 terminal 强制 flush。pending queue 的高水位为 64 items/256KiB，低水位为 32 items/128KiB。高水位时 producer 等待，取消、截止或 projection failure 会唤醒 waiter 并清理 timer/listener。NDJSON 连接断开只关闭当前 writer，执行仍随 Run 继续。
 
 终态一致性在写入和恢复时均 fail-closed：terminal event 必须占据 `StreamRun.lastSequence`，即 `terminalSequence === lastSequence`；`status`、`runStatus`、`terminalState` 与 payload 类型（completed/finish、failed/error、rejected/finish、cancelled/finish 或 error、version_mismatch/run-status）必须一致。任何不一致都回滚写入或拒绝恢复，禁止把损坏状态投影为完成。
 

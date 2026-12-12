@@ -1,6 +1,8 @@
 import { Annotation, type BaseCheckpointSaver, END, START, StateGraph } from '@langchain/langgraph'
 
+import { createAgentRunOwnerSessionHash } from '@/lib/ai/agent-runs/ownership'
 import { createId } from '@/lib/ai/create-id'
+import { CompletedAssistantMessageStore } from '@/lib/ai/messages/completed-assistant-message-store'
 
 import { getChatMemoryService } from './chat-memory-service'
 import { getChatMemoryCheckpointer } from './checkpointer-provider'
@@ -279,6 +281,12 @@ export function createConversationRegistryService(
                 throw new ConversationRegistryNotFoundError(conversationId)
             }
 
+            if (env.DATABASE_URL?.trim()) {
+                await new CompletedAssistantMessageStore().deleteForConversation({
+                    ownerSessionHash: createAgentRunOwnerSessionHash(sessionId, env),
+                    conversationId,
+                })
+            }
             await chatMemory.deleteThreadState(buildChatConversationThreadId(sessionId, conversationId, env))
 
             const nextRegistry = finalizeRegistryState(

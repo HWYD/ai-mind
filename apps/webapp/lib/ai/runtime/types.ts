@@ -15,9 +15,11 @@ export interface ChatExecutionContext {
     setCookie?: string | null
     signal?: AbortSignal
     streamRecovery?: {
+        eventBackend?: 'postgres' | 'redis'
         ownerSessionHash: string
         requestSignal?: AbortSignal
         runId: string
+        runStartedAt?: Date
     }
     validatedConversationId?: string
 }

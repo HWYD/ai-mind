@@ -9,12 +9,12 @@
 - [ ] Level C：Cross-boundary Change
 - [ ] Level D：Architecture Change
 
-## Related Spec / 关联规格
+## Design and verification / 设计与验证
 
-- Spec：
-- Plan：
-- Tasks：
-- ADR：
+请提供公开版本设计、ADR 或验收摘要。不要粘贴本地规格、内部路径或任务原文。
+
+- 公开设计与 ADR：
+- 主要取舍与验收结论：
 
 ## Spec Kit Gates / Spec Kit 闸门
 

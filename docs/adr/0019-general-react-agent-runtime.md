@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted in v0.6.0; the fixed Action + Answer projection is superseded by v0.6.1.
+Accepted in v0.6.0. The fixed Action + Answer projection is superseded by v0.6.1. [ADR-0021](./0021-redis-runtime-event-hot-tail.md) supersedes PostgreSQL-first event storage for new ordinary chat runs in v0.6.3. The run-local Agent boundary is unchanged.
 
 ## Context
 

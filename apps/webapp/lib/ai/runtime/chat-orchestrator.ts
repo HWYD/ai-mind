@@ -48,7 +48,7 @@ interface ChatOrchestratorOptions {
     isClosed: () => boolean
     request: ChatRequest
     writeChunk: WriteChunk
-    writeTerminalChunk?: (chunk: ChatStreamChunk, terminalState: StreamTerminalStateDto) => Promise<void>
+    writeTerminalChunk?: (chunk: ChatStreamChunk, terminalState: StreamTerminalStateDto) => Promise<boolean | void>
 }
 
 function getLastUserMessageText(request: ChatRequest) {
@@ -652,8 +652,7 @@ export class ChatOrchestrator {
         }
 
         if (this.writeTerminalChunk) {
-            await this.writeTerminalChunk({ type: 'finish' }, 'completed')
-            return true
+            return (await this.writeTerminalChunk({ type: 'finish' }, 'completed')) !== false
         }
 
         // 直接构造 Orchestrator 的测试与非 resumable 调用仍沿用既有 lifecycle。
@@ -662,10 +661,11 @@ export class ChatOrchestrator {
     }
 
     async run() {
+        let lifecycleWrite: unknown
         const lifecycle = new StreamLifecycle({
             context: this.context,
             isClosed: this.isClosed,
-            writeChunk: this.writeChunk,
+            writeChunk: chunk => (lifecycleWrite = this.writeChunk(chunk)),
         })
         let generalReActPermit: GeneralReActExecutionPermit | null = null
 
@@ -674,6 +674,10 @@ export class ChatOrchestrator {
             // createChatSession 会解析 Skill 提示词和固定 General Tool Policy；
             // 如果等这些前置准备完成再发首包，用户会看到“按钮已禁用但消息区空白”的假死状态。
             lifecycle.emitStartOnce(this.assistantMessageId)
+            if (this.context.streamRecovery?.eventBackend === 'redis') {
+                // 先完成 Redis 首包写入，避免同步上下文准备拖慢 Redis I/O。
+                await lifecycleWrite
+            }
 
             const routeType = this.context.resolvedModelSelection.routeType
             const commandName = this.request.composer?.command?.name

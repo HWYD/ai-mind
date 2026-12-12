@@ -299,13 +299,24 @@ export async function POST(request: NextRequest) {
                 })
             } catch (error) {
                 try {
-                    await getStreamEventProjector().projectLifecycle({
-                        code: 'DRAFT_CONVERSATION_REGISTRATION_FAILED',
-                        message: '会话初始化失败，当前运行已停止。',
+                    const failure = {
                         ownerSessionHash,
                         runId: streamRunResult.run.id,
-                        status: 'failed',
-                    })
+                        status: 'failed' as const,
+                    }
+                    const code = 'DRAFT_CONVERSATION_REGISTRATION_FAILED'
+                    const message = '会话初始化失败，当前运行已停止。'
+                    if (streamRunResult.run.eventBackend === 'redis') {
+                        await getStreamRunService().finishRedisRun({
+                            ...failure,
+                            failureCode: code,
+                            publicFailureMessage: message,
+                            replayDegraded: true,
+                            terminalSequence: 1,
+                        })
+                    } else {
+                        await getStreamEventProjector().projectLifecycle({ ...failure, code, message })
+                    }
                 } catch {
                     // eslint-disable-next-line no-console
                     console.error('Unable to terminalize StreamRun after draft conversation registration failure.', {
@@ -330,9 +341,11 @@ export async function POST(request: NextRequest) {
             signal: undefined,
             setCookie,
             streamRecovery: {
+                eventBackend: streamRunResult.run.eventBackend,
                 ownerSessionHash,
                 requestSignal: request.signal,
                 runId: streamRunResult.run.id,
+                runStartedAt: streamRunResult.run.createdAt,
             },
             validatedConversationId,
         }

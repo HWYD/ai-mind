@@ -85,10 +85,12 @@ class FakeStreamRunPrisma {
         }: {
             data: {
                 id?: string
-                kind: 'chat' | 'tasklist_agent' | 'delivery_chain'
+                kind: 'chat' | 'tasklist_agent' | 'delivery_chain' | 'image_generation'
+                eventBackend: 'postgres' | 'redis'
                 ownerSessionHash: string
                 agentRunId?: string
                 status: 'running'
+                replayState: 'available'
                 retentionUntil: Date
                 maxRetainedEvents: number
                 maxEventPayloadBytes: number
@@ -100,6 +102,7 @@ class FakeStreamRunPrisma {
                 cancelRequestedAt: null,
                 completedAt: null,
                 createdAt: now,
+                eventBackend: data.eventBackend,
                 executionOwnerId: null,
                 failureCode: null,
                 id,
@@ -109,6 +112,7 @@ class FakeStreamRunPrisma {
                 maxRetainedEvents: data.maxRetainedEvents,
                 ownerSessionHash: data.ownerSessionHash,
                 publicFailureMessage: null,
+                replayState: data.replayState,
                 retentionUntil: data.retentionUntil,
                 status: data.status,
                 terminalSequence: null,
@@ -119,6 +123,30 @@ class FakeStreamRunPrisma {
             return run
         },
         findUnique: async ({ where }: { where: { id: string } }) => this.runs.get(where.id) ?? null,
+        update: async ({ data, where }: { data: { replayState: 'degraded' }; where: { id: string } }) => {
+            const run = this.runs.get(where.id)
+
+            if (!run) {
+                throw new Error(`Missing fake stream run ${where.id}`)
+            }
+
+            const updated = { ...run, ...data, updatedAt: now }
+            this.runs.set(where.id, updated)
+            return updated
+        },
+    }
+
+    completedAssistantMessage = {
+        findUnique: async ({ where }: { where: { streamRunId: string; ownerSessionHash: string } }) =>
+            where.streamRunId === 'run_1' && where.ownerSessionHash === ownerSessionHash
+                ? {
+                      createdAt: now,
+                      id: 'answer',
+                      parts: [{ type: 'text', text: 'The saved answer.', format: 'markdown' }],
+                      role: 'assistant',
+                      sourceRunKind: 'chat',
+                  }
+                : null,
     }
 
     async $transaction<T>(callback: (transaction: this) => Promise<T>): Promise<T> {
@@ -163,6 +191,51 @@ describe('stream-run-service', () => {
         })
         expect(fake.requests.get(fake.requestKey(ownerSessionHash, 'request-key-1'))).toMatchObject({
             runId: 'run_1',
+        })
+    })
+
+    it('selects the immutable Redis backend only for ordinary chat Runs', async () => {
+        const chat = await service.createOrReuseRun({
+            idempotencyKey: 'chat-redis-backend',
+            kind: 'chat',
+            now,
+            ownerSessionHash,
+            request: { message: 'chat' },
+        })
+        const tasklist = await service.createOrReuseRun({
+            idempotencyKey: 'tasklist-postgres-backend',
+            kind: 'tasklist_agent',
+            now,
+            ownerSessionHash,
+            request: { message: 'tasklist' },
+        })
+
+        expect(chat).toMatchObject({
+            run: { eventBackend: 'redis', replayState: 'available' },
+            type: 'created',
+        })
+        expect(tasklist).toMatchObject({
+            run: { eventBackend: 'postgres', replayState: 'available' },
+            type: 'created',
+        })
+    })
+
+    it('persists replay degradation one-way without altering the selected event backend', async () => {
+        await service.createOrReuseRun({
+            idempotencyKey: 'degraded-run',
+            kind: 'chat',
+            now,
+            ownerSessionHash,
+            request: { message: 'chat' },
+        })
+
+        await expect(service.markReplayDegraded({ ownerSessionHash, runId: 'run_1' })).resolves.toMatchObject({
+            eventBackend: 'redis',
+            replayState: 'degraded',
+        })
+        await expect(service.markReplayDegraded({ ownerSessionHash, runId: 'run_1' })).resolves.toMatchObject({
+            eventBackend: 'redis',
+            replayState: 'degraded',
         })
     })
 
@@ -276,7 +349,7 @@ describe('stream-run-service', () => {
     it('validates ownership, future cursors and expired cursors', async () => {
         await service.createOrReuseRun({
             idempotencyKey: 'cursor-key',
-            kind: 'chat',
+            kind: 'delivery_chain',
             now,
             ownerSessionHash,
             request: {
@@ -312,7 +385,7 @@ describe('stream-run-service', () => {
     it('returns safe final-state fields without exposing owner or request fingerprint', async () => {
         await service.createOrReuseRun({
             idempotencyKey: 'final-key',
-            kind: 'chat',
+            kind: 'delivery_chain',
             now,
             ownerSessionHash,
             request: {
@@ -342,6 +415,44 @@ describe('stream-run-service', () => {
         })
         expect(finalState).not.toHaveProperty('ownerSessionHash')
         expect(finalState).not.toHaveProperty('requestFingerprint')
+    })
+
+    it('keeps the saved Redis chat available to its owner after the recovery window', async () => {
+        await service.createOrReuseRun({
+            idempotencyKey: 'redis-chat-final',
+            kind: 'chat',
+            now,
+            ownerSessionHash,
+            request: { message: 'hello' },
+        })
+        const expiredAt = new Date(retentionUntil.getTime() + 1)
+        await expect(service.validateCursor({ after: 3, now: expiredAt, ownerSessionHash, runId: 'run_1' })).resolves.toMatchObject({
+            eventBackend: 'redis',
+            lastSequence: 0,
+        })
+        fake.runs.set('run_1', {
+            ...fake.runs.get('run_1')!,
+            lastSequence: 3,
+            status: 'completed',
+            terminalSequence: 3,
+        })
+
+        await expect(service.getSafeFinalState({ now: expiredAt, ownerSessionHash, runId: 'run_1' })).resolves.toMatchObject({
+            canRetrieveFinalState: true,
+            finalState: {
+                status: 'completed',
+                source: 'postgres',
+                message: {
+                    id: 'answer',
+                    role: 'assistant',
+                    parts: [{ type: 'text', text: 'The saved answer.', format: 'markdown' }],
+                    createdAt: now.toISOString(),
+                },
+            },
+        })
+        await expect(service.getSafeFinalState({ now: expiredAt, ownerSessionHash: 'b'.repeat(64), runId: 'run_1' })).rejects.toMatchObject(
+            { code: 'STREAM_RUN_FORBIDDEN' }
+        )
     })
 
     it('creates stable request fingerprints for semantically identical objects', () => {

@@ -1,0 +1,3 @@
+user default off
+user app on >ai-mind-redis-local-password ~runtime-event:v1:* +ping +hello +info +xadd +xrange +xrevrange +pexpireat +pexpiretime +unlink +multi +exec +discard
+user health on >ai-mind-redis-local-health-password ~* +ping

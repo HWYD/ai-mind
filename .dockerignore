@@ -15,6 +15,11 @@
 .tmp
 .codex
 .agents
+.specify
+.superpowers
+.artifacts
+specs
+specs/**
 .trae
 .vscode
 .idea
@@ -33,6 +38,8 @@ pnpm-debug.log*
 deploy/env/*.env
 deploy/env/*.local
 deploy/env/*.production
+**/users.production.acl
+**/redis-health.secret
 !deploy/env/*.env.example
 
 *.pem

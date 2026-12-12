@@ -2,6 +2,9 @@
 
 ## Version Spec Workspace Continuity (Mandatory)
 
+- 从 v0.6.3 起，新增 `specs/` 及其工作快照仅保存在本地。保留 v0.6.2 及以前已跟踪的历史文件。不得强制暂存新规格、上传原文或将任务自动发布到 GitHub Issues。
+- 当前计划以本地 `.specify/feature.json` 的 `feature_directory` 下的 `plan.md` 为准。Spec Kit 的 managed plan 指针只写入 `.specify/agent-context.local.md`，包括 `speckit-plan` 中要求更新根 AGENTS 的步骤。指针冲突时先核对本地工作区。
+- 公开克隆可能没有本地指针或当前规格。此时用代码、测试、ADR 和公开版本文档理解已发布版本，不将历史归档当作当前工作区。继续已有版本的规格工作前，优先恢复本地备份。
 - 同一未收口版本只允许一个 canonical `specs/` 工作区。当前版本尚未完成 release closing / merge，尤其代码或规格仍有未提交变更时，所有需求、方案、冲突决策和实现任务 MUST 继续写入 `.specify/feature.json` 指向的当前目录。
 - 禁止因为返工、主题变化或方案冲突创建 `vX.Y.Z-1-*`、`vX.Y.Z-2-*` 等 sibling spec directory。只有用户明确声明独立 follow-up，或基准版本已经 release closing 并进入新的开发窗口，才允许创建挂靠目录。
 - 新决定覆盖旧决定时，必须在同一 canonical 工作区更新 `spec.md`、`plan.md`、`tasks.md`、`data-model.md`、`contracts/` 和 `decisions.md`（如存在），删除、改写或标记 superseded 的旧决策；不要通过新目录并存两套事实。
@@ -79,6 +82,14 @@
 - 强耦合核心变更由单一 owner 集成；其他 Agent 可承担替代方案调研、根因验证、专项测试或 review。
 - 因任务强耦合、范围过小或 Agent 不可用而不委派时，在 task 或交付记录中说明原因。
 - 这里的多 Agent 只约束 AI coding 过程；不得据此扩大当前版本产品 Runtime 的多 Agent、子 Agent、并行执行或权限范围。
+
+## Git 提交与任务检查点
+
+- 默认禁止把单个 Task 的完成、测试通过、任务级 review 或修复轮次作为 `git add`、`git commit`、`git commit --amend` 的触发条件；所有版本改动应保持为未暂存的工作区修改，供用户集中 review。
+- 只有用户明确指定要提交的变更范围并授权提交时，才可执行暂存或提交；“继续”“完成任务”“收口”“验证通过”等泛化指令不构成提交授权。
+- 使用 `subagent-driven-development` 时，其通用说明、模板和示例中的 task-level commit 要求均由本节覆盖。保留任务拆分、实现、TDD、任务级 review、修复循环、台账和最终整体 review，不得因禁用提交而跳过其中任一环节。
+- 任务级 review 使用任务开始时保存于 Git 忽略 `.superpowers/sdd/` 下的工作区快照生成 scoped diff；不得通过暂存或提交来构造 review package。任务报告和台账记录变更文件、测试证据和 review 结论，不记录不存在的 commit SHA。
+- 最终整体 review 对比版本基线与全部工作区修改；通过后仍保持未提交，等待用户决定是否提交或合并。
 
 ## 全局分层与边界
 
@@ -199,10 +210,4 @@
 - 足够稳，能落下来
 - 足够清晰，能继续长
 
-<!-- SPECKIT START -->
-
-For additional context about technologies to be used, project structure,
-shell commands, and other important information, read the current plan
-at specs/v0.6.2-amap-mcp-tools/plan.md
-
-<!-- SPECKIT END -->
+本地规格备份与恢复见 [Spec Kit 工作区说明](docs/architecture/spec-kit-tooling.md#local-specs)。版本交付前执行 `pnpm specs:backup`，公开材料只引用仓库中可访问的文件。

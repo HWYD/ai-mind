@@ -6,7 +6,7 @@ AI Mind 是一个持续演进的 **AI Native Runtime Skeleton**。它通过一�
 
 ![AI Mind General ReAct 流式 Trace 演示](./assets/screenshots/ai-mind-v0.6.0.png)
 
-> 当前代码版本为 v0.6.2 AMap MCP Tools。本地验收收口已完成，尚未创建 Git tag 或 GitHub Release。
+> 当前代码版本为 [v0.6.3 Redis Runtime Events MVP](./docs/releases/v0.6.3.md)。本地开发环境已验证，生产部署待验收。
 
 ## 项目定位与边界
 
@@ -76,6 +76,7 @@ flowchart TD
 ### Runtime 与 Stream
 
 - 主链保持 API Route -> chat-service -> Runtime -> stream-core -> UI 的单向分层。
+- 普通聊天通过 Redis 暂存公开事件，在 PostgreSQL 提交完整回答后发送完成终态。Redis 不可用时，当前连接仍能接收回答。
 - 普通聊天的 General ReAct 在自然且无 Tool 的模型轮次中直接流式形成最终正文；含 Tool 的公开说明、Tool 与安全来源按发生顺序展示。
 - agent-text-_ 与既有 text-_、专用 Agent chunk 并存，前端不读取 raw reasoning 或 Provider payload。
 
@@ -111,13 +112,14 @@ flowchart TD
 - [Docs Overview](./docs)：架构、版本、发布记录和公开 tasklist 的统一入口。
 - [Architecture](./docs/architecture) 与 [ADR](./docs/adr)：长期架构事实和决策。
 - [Versions](./docs/versions) 与 [Releases](./docs/releases)：各版本的设计、边界和交付状态。
-- [Constitution](./.specify/memory/constitution.md)、[AI Coding Workflow](./docs/architecture/ai-coding-workflow.md) 与 [Specs](./specs)：面向贡献者和 AI coding agent 的开发治理入口。
+- [Constitution](./.specify/memory/constitution.md)、[AI Coding Workflow](./docs/architecture/ai-coding-workflow.md) 与 [Spec Kit](./docs/architecture/spec-kit-tooling.md#local-specs) 介绍开发流程。仓库保留[截至 v0.6.2 的历史规格](./specs)。从 v0.6.3 起，开发规格保存在本地，公开设计和验收结论见版本文档与发布记录。
 
 ## 当前大版本：v0.6 General ReAct Agent
 
 - **v0.6.0 General ReAct Agent MVP**：普通 routeType=chat 统一进入受控 General ReAct Runtime，建立固定 base tools、public-safe Trace、可恢复流和专用 Agent 隔离。
 - **v0.6.1 General ReAct Agent Streaming**：自然无 Tool 正文在同一模型轮次直接成为最终回答；agent-text-\* 区分 pending、commentary、final answer，并以 normal / constrained 表达安全收口边界。
 - **v0.6.2 AMap MCP Tools**：增加九项固定高德地图只读 Tool，以 server-only Key、统一 schema/安全参数校验与安全 Trace 接入普通 General ReAct 聊天。
+- **[v0.6.3 Redis Runtime Events MVP](./docs/versions/v0.6.3-redis-runtime-events.md)** 支持同页补流、Redis 故障时继续回答和已完成答案取回。见 [ADR-0021](./docs/adr/0021-redis-runtime-event-hot-tail.md)。
 
 详细设计与交付记录见 [v0.6.0 Version](./docs/versions/v0.6.0-general-react-agent-mvp.md)、[v0.6.0 Release](./docs/releases/v0.6.0.md)、[v0.6.1 Version](./docs/versions/v0.6.1-general-react-agent-streaming.md)、[v0.6.1 Release](./docs/releases/v0.6.1.md)、[v0.6.2 Version](./docs/versions/v0.6.2-amap-mcp-tools.md)、[v0.6.2 Release](./docs/releases/v0.6.2.md) 和 [ADR-0020](./docs/adr/0020-amap-mcp-tool-boundary.md)。
 
@@ -127,7 +129,7 @@ flowchart TD
 
 - Node.js 22.x
 - pnpm 10.34.0
-- Docker Desktop，用于本地 PostgreSQL
+- Docker Desktop，用于本地 PostgreSQL 和 Redis
 - 可选：Ollama，或服务端配置的 Qwen / DeepSeek Provider
 
 首次克隆后，按下面的最小路径启动：
@@ -135,9 +137,14 @@ flowchart TD
 ```bash
 corepack prepare pnpm@10.34.0 --activate
 pnpm install --frozen-lockfile
+pnpm dev:infra
 pnpm dev:db:setup
 pnpm dev
 ```
+
+`pnpm dev` 自动准备 `ai-mind-local` 内的 PostgreSQL（5433）和 Redis（6380），两者只监听本机。已在 shell 指定 `REDIS_URL` 时沿用外部服务。Redis 启动失败时仍可聊天，但断线补流可能不可用。
+
+用 `pnpm dev:infra:logs` 查看日志，`pnpm dev:infra:down` 停止整组并保留数据库卷。首次从独立 Redis 项目升级时，先停掉旧的 `ai-mind-dev-redis` 以释放 6380 端口。详见[本地开发与镜像验收](./docs/architecture/monorepo-pnpm-turborepo-governance.md)和[生产部署](./docs/architecture/production-deployment.md)。
 
 配置模型与外部能力时，以 [apps/webapp/.env.example](./apps/webapp/.env.example) 为准；不要将 API Key 写入前端、提交到仓库或加入流式事件。
 
@@ -239,6 +246,7 @@ AI Mind 采用小版本渐进式演进，每个版本只解决一个明确的运
 | v0.6.0  | General ReAct Agent MVP                            | 普通聊天统一进入受控 ReAct loop，补齐 base tools、public-safe Trace、durable batching、backpressure、8-run admission 和专用 Agent 隔离                                          |
 | v0.6.1  | General ReAct Agent Streaming                      | 自然无 Tool 正文在同一模型轮次收口；agent-text-\* 将可见正文、Tool Trace、最终答案、Memory 与恢复边界统一为可回放的 phase-aware 语义                                            |
 | v0.6.2  | AMap MCP Tools                                     | 普通聊天增加九项固定高德地图只读 Tool，以 server-only Key、静态 allowlist、统一 schema/安全参数校验和 public-safe Trace 接入受控 Tool Runtime                                   |
+| v0.6.3  | Redis Runtime Events MVP                           | 普通聊天用 Redis 短期回放，PostgreSQL 保存完成态回答，专用流保留原回放路径                                                                                                      |
 
 完整版本设计、发布记录和任务清单见 [docs](./docs)。
 

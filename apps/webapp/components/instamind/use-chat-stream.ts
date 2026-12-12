@@ -4,10 +4,10 @@ import type { ChatStreamChunk } from '@ai-mind/stream-core/protocol'
 import { useEffect, useRef, useState } from 'react'
 
 import { resolveComposerSubmissionText } from '@/lib/ai/composer-submission'
-import { isAbortError } from '@/lib/ai/error-utils'
+import { isAbortError, throwIfAborted } from '@/lib/ai/error-utils'
 import { type ChatModel, defaultChatModel } from '@/lib/ai/models'
 import type { ChatStreamEventEnvelope } from '@/lib/ai/stream-chunk-schema'
-import type { StreamApiErrorCode, StreamReplayDescriptor } from '@/lib/ai/stream-recovery/contracts'
+import { type StreamApiErrorCode, streamApiErrorResponseSchema, type StreamReplayDescriptor } from '@/lib/ai/stream-recovery/contracts'
 import type { ChatComposerDisplaySegment, ChatComposerPayload, ChatRequestInput, ChatStatus } from '@/lib/ai/types/chat'
 import type { AgentInterruptPart, MindMessage } from '@/lib/ai/types/message'
 
@@ -31,7 +31,12 @@ import {
     type StreamMessageState,
 } from './chat-stream/stream-message-reducer'
 import { type ConsumedStreamCursor, consumeNdjsonStream } from './chat-stream/stream-reader'
-import { initialPostRetryPolicy, isRetryableInitialPostStatus, resolveStreamReconnectDecision } from './chat-stream/stream-reconnect'
+import {
+    initialPostRetryPolicy,
+    isPermanentStreamRecoveryError,
+    isRetryableInitialPostStatus,
+    resolveStreamReconnectDecision,
+} from './chat-stream/stream-reconnect'
 import { useStreamTextBuffer } from './chat-stream/use-stream-text-buffer'
 import type { LocalConversationMetadata } from './local-chat-persistence/schema'
 import { createLocalConversationSnapshot } from './local-chat-persistence/stable-snapshot'
@@ -65,6 +70,7 @@ interface ThreadHydrationErrorResponse {
 type ChatRequestError = Error & {
     code?: string
     initialPostRetryable?: boolean
+    recoveryUnavailable?: boolean
     userMessage?: string
 }
 
@@ -751,6 +757,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         if (envelope.terminal === true) {
             setStreamRecoveryStatus('terminal')
             activeStreamRecoveryRef.current = recovery ? { ...recovery, terminal: true } : recovery
+            streamTerminalStateRef.current = envelope.terminalState ?? 'failed'
         }
 
         return true
@@ -759,11 +766,6 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     async function consumeRecoverableStream(stream: ReadableStream<Uint8Array>, controller: AbortController) {
         await consumeNdjsonStream(stream, handleChunk, {
             onCursor: updateRecoveryCursor,
-            onEnvelope: envelope => {
-                if (envelope.terminal === true) {
-                    streamTerminalStateRef.current = envelope.terminalState ?? 'failed'
-                }
-            },
             shouldApplyEnvelope: shouldApplyRecoveryEnvelope,
         })
 
@@ -787,9 +789,50 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
 
         if (!response.ok) {
             const responseJson = await response.json().catch(() => null)
-            const requestError = new Error(responseJson?.error ?? `恢复流失败，状态码：${response.status}`) as ChatRequestError
-            requestError.code = resolveStreamApiErrorCode(responseJson)
-            requestError.userMessage = responseJson?.error ?? requestError.message
+            throwIfAborted(controller.signal)
+
+            const parsed = streamApiErrorResponseSchema.safeParse(responseJson)
+            if (
+                response.status === 410 &&
+                recovery?.runId &&
+                parsed.success &&
+                parsed.data.runId === recovery.runId &&
+                parsed.data.finalState
+            ) {
+                const finalMessage = parsed.data.finalState.message
+                const { messageId } = streamMessageStateRef.current.activeStream
+                const existing = messagesRef.current.find(message => message.id === finalMessage.id)
+
+                if ((!messageId || messageId === finalMessage.id) && (!existing || existing.role === 'assistant')) {
+                    // 返回的是替代整条回复的答案，丢弃同一条回复尚未刷新的增量。
+                    textBuffer.clear()
+                    const completedMessage: MindMessage = { ...finalMessage, status: 'completed' }
+                    const nextMessages = existing
+                        ? messagesRef.current.map(message => (message.id === completedMessage.id ? completedMessage : message))
+                        : [...messagesRef.current, completedMessage]
+                    syncMessageSnapshots(nextMessages)
+                    setMessages(nextMessages)
+                    resetActiveStream()
+                    activeStreamRecoveryRef.current = { ...recovery, terminal: true }
+                    streamTerminalStateRef.current = 'completed'
+                    setStreamRecoveryStatus('terminal')
+                    setStreamCompletionRevision(current => current + 1)
+                    return
+                }
+            }
+
+            const recoveryUnavailable =
+                response.status === 503 &&
+                parsed.success &&
+                parsed.data.diagnostics.errorCode === 'RECOVERY_UNAVAILABLE' &&
+                !parsed.data.diagnostics.retryable
+            const errorMessage = recoveryUnavailable
+                ? '暂时无法恢复这条回答。'
+                : (responseJson?.error ?? responseJson?.message ?? `恢复流失败，状态码：${response.status}`)
+            const requestError = new Error(errorMessage) as ChatRequestError
+            const errorCode = resolveStreamApiErrorCode(responseJson)
+            requestError.recoveryUnavailable = recoveryUnavailable || isPermanentStreamRecoveryError(errorCode)
+            requestError.userMessage = errorMessage
             throw requestError
         }
 
@@ -830,17 +873,16 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
                 await consumeRecoveryGet(recovery.streamUrl, controller)
                 return
             } catch (recoveryError) {
-                if (isAbortError(recoveryError)) {
+                if (isAbortError(recoveryError) || activeStreamRecoveryRef.current?.terminal) {
                     throw recoveryError
                 }
 
                 const decisionAfterError = resolveStreamReconnectDecision({
                     attempt,
                     elapsedMs: Date.now() - recoveryStartedAtMs,
-                    errorCode: (recoveryError as ChatRequestError).code as StreamApiErrorCode | undefined,
                 })
 
-                if (!decisionAfterError.retry) {
+                if ((recoveryError as ChatRequestError).recoveryUnavailable || !decisionAfterError.retry) {
                     setStreamRecoveryStatus('recovery_unavailable')
                     throw recoveryError
                 }
@@ -1012,6 +1054,11 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
                 try {
                     await consumeRecoveryGet(responseJson.streamUrl, controller)
                 } catch (streamError) {
+                    if ((streamError as ChatRequestError).recoveryUnavailable) {
+                        setStreamRecoveryStatus('recovery_unavailable')
+                        throw streamError
+                    }
+
                     if (
                         !controller.signal.aborted &&
                         activeStreamRecoveryRef.current?.streamUrl &&
