@@ -89,7 +89,7 @@ repo deploy/env/*.production.env.example    -> server /srv/ai-mind/env/*.product
 - 开发用 `compose.dev.yml`，完整镜像验收用 `compose.local.yml`，生产只用 `compose.production.yml`。三者共用 `redis/redis.conf`。只同步上面列出的生产资产，不上传开发 ACL，不用目录镜像删除服务器文件。
 - 在仓库外的 `webapp.production.env` 设置唯一一行 `REDIS_URL=redis://ai-mind-webapp:<64位小写十六进制随机密码>@redis:6379/0`，实际值不加引号。生产脚本在服务器创建独立的 `env/redis-health.secret` 和只含密码散列的 `redis/users.production.acl`。健康账号仅能 PING，应用账号限于指定命令和 `runtime-event:v1:*`。不要上传生成文件、打印完整 Compose 配置或在命令参数中传入密码。
 - Redis 只连接与 Webapp 共用的 `internal` 网络，不映射端口。容器限额 256 MiB，Redis 限额 128 MiB、noeviction、关闭 RDB/AOF，`/data` 为 tmpfs。重建后补流数据丢失，完整回答由 PostgreSQL 保存。运行时 Webapp 不依赖 Redis 健康，发布须通过 Redis 健康、内存、内网及应用权限检查。
-- 两条发布路径都通过 `scripts/ops/publish-redis.ps1` 从锁定的 Redis 7.2.16-bookworm 索引拉取 linux/amd64 镜像并推送至 TCR。发布端需支持 `docker push --platform`，服务器 Compose 需支持 `up --wait`。使用 TCR 返回的摘要，保留上游镜像许可。应用 tag 不决定 Redis 镜像。
+- 两条发布路径都通过 `scripts/ops/publish-redis.ps1` 按锁定的 Redis 7.2.16-bookworm 索引摘要检查本地 linux/amd64 镜像。命中时直接复用，缺失或无法确认平台时先拉取，再推送至 TCR。发布端需支持 `docker push --platform`，服务器 Compose 需支持 `up --wait`。使用 TCR 返回的摘要，保留上游镜像许可。应用 tag 不决定 Redis 镜像。
 - 首次升级前先完成 PostgreSQL 备份和恢复验证。用隔离环境演练两条路径、Redis 断开时的实时回答和恢复后的新会话补流。
 
 ## Current Topology
