@@ -1,7 +1,12 @@
-import type { ChatStreamChunk } from '@ai-mind/stream-core/protocol'
+import { type ChatStreamChunk, streamProtocolVersion } from '@ai-mind/stream-core/protocol'
 
 import { chatStreamChunkSchema, streamLifecyclePayloadSchema } from '@/lib/ai/stream-chunk-schema'
-import type { StreamEventEnvelopeDto, StreamRunStatusDto, StreamTerminalStateDto } from '@/lib/ai/stream-recovery/contracts'
+import {
+    type StreamEventEnvelopeDto,
+    streamEventEnvelopeSchema,
+    type StreamRunStatusDto,
+    type StreamTerminalStateDto,
+} from '@/lib/ai/stream-recovery/contracts'
 import {
     type AppendStreamEventsOptions,
     type StreamEventKindDto,
@@ -25,6 +30,14 @@ export type ProjectLifecycleEventInput = {
     status: StreamRunStatusDto
     code?: string
     message?: string
+}
+
+export type ProjectRuntimeEventInput = {
+    chunk: ChatStreamChunk
+    runId: string
+    sequence: number
+    runStatus?: StreamRunStatusDto
+    terminalState?: StreamTerminalStateDto
 }
 
 export class StreamEventProjector {
@@ -91,6 +104,31 @@ export class StreamEventProjector {
             },
             options
         )
+    }
+
+    projectRuntimeEvent(input: ProjectRuntimeEventInput): StreamEventEnvelopeDto {
+        const parsedChunk = chatStreamChunkSchema.safeParse(input.chunk)
+
+        if (!parsedChunk.success) {
+            throw new StreamEventStoreError('STREAM_EVENT_INVALID', 'Chat stream chunk is not a public stream DTO.')
+        }
+
+        const publicChunk = sanitizePublicPayload(parsedChunk.data as ChatStreamChunk)
+        assertPublicPayload(publicChunk)
+
+        const terminalState = input.terminalState ?? inferTerminalState(publicChunk)
+        const runStatus = input.runStatus ?? inferRunStatus(publicChunk, terminalState)
+
+        return streamEventEnvelopeSchema.parse({
+            eventId: crypto.randomUUID(),
+            eventKind: inferEventKind(publicChunk, terminalState),
+            payload: publicChunk as StreamEventEnvelopeDto['payload'],
+            protocolVersion: streamProtocolVersion,
+            runId: input.runId,
+            ...(runStatus ? { runStatus } : {}),
+            sequence: input.sequence,
+            ...(terminalState ? { terminal: true, terminalState } : {}),
+        })
     }
 
     async projectLifecycle(input: ProjectLifecycleEventInput): Promise<StreamEventEnvelopeDto> {

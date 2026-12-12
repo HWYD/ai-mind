@@ -94,7 +94,7 @@ test('keeps macOS arm64 desktop verification native, unsigned, and non-distribut
     const desktopMacos = jobBlock('desktop-macos-arm64')
 
     assert.match(desktopMacos, /^    needs: stable-validation$/m)
-    assert.match(desktopMacos, /^    runs-on: macos-14$/m)
+    assert.match(desktopMacos, /^    runs-on: macos-15$/m)
     assert.match(desktopMacos, /uname -m.*arm64/)
     assert.match(desktopMacos, /pnpm install --frozen-lockfile/)
     assert.match(desktopMacos, /pnpm --version/)

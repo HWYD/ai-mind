@@ -36,6 +36,8 @@ export class StreamEventStoreError extends Error {
 export type StreamRunRecord = {
     id: string
     kind: StreamRunKindDto
+    eventBackend: 'postgres' | 'redis'
+    replayState: 'available' | 'degraded'
     ownerSessionHash: string
     agentRunId: string | null
     status: StreamRunStatusDto
@@ -119,6 +121,7 @@ type StreamRunDelegate = {
                 | 'status'
                 | 'terminalSequence'
                 | 'retentionUntil'
+                | 'replayState'
             >
         >
     }): Promise<StreamRunRecord>

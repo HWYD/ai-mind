@@ -186,6 +186,7 @@ Agent 可用且工作能隔离时，优先使用子 Agent 承接调研、诊断�
 版本收口前检查：
 
 - spec、plan、tasks、acceptance、decisions 与真实实现一致。
+- 按[本地规格流程](./spec-kit-tooling.md#local-specs)备份工作区。公开文档包含验收摘要，链接可在公开克隆中访问。
 - 当前版本 docs 和 release note 反映真实行为。
 - 架构决策已有 ADR。
 - README 已评估是否需要更新当前版本、能力和 Roadmap。

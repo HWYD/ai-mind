@@ -394,7 +394,17 @@ describe('useChatStream', () => {
             }
 
             if (url === '/api/chat/runs/run-eof/stream') {
-                return createNdjsonResponse([{ type: 'finish' }], 200, 'run-eof', 4)
+                return createNdjsonResponse(
+                    [
+                        { type: 'text-delta', partId: 'text-eof', delta: '保留内容' },
+                        { type: 'text-delta', partId: 'text-eof', delta: '和补回内容' },
+                        { type: 'text-end', partId: 'text-eof' },
+                        { type: 'finish' },
+                    ],
+                    200,
+                    'run-eof',
+                    3
+                )
             }
 
             throw new Error(`Unexpected fetch: ${url}`)
@@ -416,6 +426,112 @@ describe('useChatStream', () => {
             method: 'GET',
         })
         expect(result.current.streamRecoveryStatus).toBe('terminal')
+        expect(result.current.messages.find(message => message.id === 'assistant-eof')).toMatchObject({
+            status: 'completed',
+            parts: [{ type: 'text', text: '保留内容和补回内容' }],
+        })
+    })
+
+    it('Redis 回放过期时用已保存的完整回答替换部分内容', async () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0.5)
+        const runId = 'run-final-state'
+        const assistantMessageId = 'assistant-final-state'
+        const fetchMock = withThreadHydration(input => {
+            if (String(input) === '/api/chat') {
+                return createNdjsonResponse(
+                    [
+                        { type: 'start', messageId: assistantMessageId },
+                        { type: 'text-start', partId: 'answer' },
+                        { type: 'text-delta', partId: 'answer', delta: '已经收到的前半句' },
+                    ],
+                    200,
+                    runId
+                )
+            }
+
+            return Response.json(
+                {
+                    code: 'CURSOR_EXPIRED',
+                    diagnostics: { diagnosticId: 'answer-expired', retryable: false, runId },
+                    error: 'Stream cursor has expired.',
+                    finalState: {
+                        status: 'completed',
+                        source: 'postgres',
+                        message: {
+                            id: assistantMessageId,
+                            role: 'assistant',
+                            createdAt: '2026-10-01T12:00:00.000Z',
+                            parts: [{ id: 'answer', type: 'text', format: 'markdown', text: '已经收到的前半句和补齐的后半句' }],
+                        },
+                    },
+                    runId,
+                    runStatus: 'completed',
+                },
+                { status: 410 }
+            )
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        const { result } = renderChatStreamHook()
+
+        await act(async () => {
+            await result.current.sendMessage('恢复已保存的答案')
+        })
+
+        const assistantMessages = result.current.messages.filter(message => message.role === 'assistant')
+        expect(assistantMessages).toHaveLength(1)
+        expect(assistantMessages[0]).toMatchObject({
+            id: assistantMessageId,
+            status: 'completed',
+            parts: [{ type: 'text', text: '已经收到的前半句和补齐的后半句' }],
+        })
+        expect(result.current.streamRecoveryStatus).toBe('terminal')
+        expect(result.current.streamCompletionRevision).toBe(1)
+    })
+
+    it('Redis Run 明确不可恢复时结束重连并保留已收到的正文', async () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0.5)
+        const runId = 'run-recovery-unavailable'
+        const streamUrl = `/api/chat/runs/${runId}/stream`
+        const fetchMock = withThreadHydration(input => {
+            if (String(input) === '/api/chat') {
+                return createNdjsonResponse(
+                    [
+                        { type: 'start', messageId: 'assistant-recovery-unavailable' },
+                        { type: 'text-start', partId: 'answer' },
+                        { type: 'text-delta', partId: 'answer', delta: '已经收到的正文' },
+                    ],
+                    200,
+                    runId
+                )
+            }
+
+            return Response.json(
+                {
+                    code: 'STREAM_SERVICE_UNAVAILABLE',
+                    diagnostics: { diagnosticId: 'answer-unavailable', errorCode: 'RECOVERY_UNAVAILABLE', retryable: false, runId },
+                    error: '暂时无法恢复这条回答。',
+                    runId,
+                },
+                { status: 503 }
+            )
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        const { result } = renderChatStreamHook()
+
+        await act(async () => {
+            await result.current.sendMessage('恢复当前答案')
+        })
+
+        expect(fetchMock.mock.calls.filter(call => String(call[0]) === streamUrl)).toHaveLength(1)
+        expect(result.current.streamRecoveryStatus).toBe('recovery_unavailable')
+        expect(result.current.streamCompletionRevision).toBe(0)
+        expect(result.current.messages.find(message => message.role === 'assistant')).toMatchObject({
+            status: 'failed',
+            parts: [
+                { type: 'text', text: '已经收到的正文' },
+                { type: 'text', text: '暂时无法恢复这条回答。' },
+            ],
+        })
     })
 
     it('在 replay descriptor 的首次 GET 失败后继续 GET recovery 而不重发 POST', async () => {
@@ -1029,6 +1145,53 @@ describe('useChatStream', () => {
         expect(assistantMessage?.status).toBe('failed')
         expect(textPart?.type).toBe('text')
         expect(textPart?.text).toContain('Model streaming failed.')
+        expect(result.current.streamCompletionRevision).toBe(0)
+    })
+
+    it.each([
+        { label: '首次连接', disconnect: false },
+        { label: '重连', disconnect: true },
+    ])('$label 收到保存失败终态时保留已显示的正文', async ({ disconnect }) => {
+        vi.spyOn(Math, 'random').mockReturnValue(0.5)
+        const runId = 'run-save-failed'
+        const streamUrl = `/api/chat/runs/${runId}/stream`
+        const answer: ChatStreamChunk[] = [
+            { type: 'start', messageId: 'assistant-save-failed' },
+            { type: 'text-start', partId: 'answer' },
+            { type: 'text-delta', partId: 'answer', delta: '模型已经生成的回答' },
+            { type: 'text-end', partId: 'answer' },
+        ]
+        const failure: ChatStreamChunk = {
+            type: 'error',
+            scope: 'runtime',
+            errorCode: 'RUNTIME_INVARIANT_FAILED',
+            message: '回答未能保存，离开页面后可能无法找回。',
+            retryable: false,
+            stage: 'runtime',
+        }
+        const fetchMock = withThreadHydration(input => {
+            if (String(input) === '/api/chat') {
+                return createNdjsonResponse(disconnect ? answer : [...answer, failure], 200, runId)
+            }
+
+            return createNdjsonResponse([failure], 200, runId, answer.length + 1)
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        const { result } = renderChatStreamHook()
+
+        await act(async () => {
+            await result.current.sendMessage('生成一条回答')
+        })
+
+        expect(fetchMock.mock.calls.filter(call => String(call[0]) === streamUrl)).toHaveLength(disconnect ? 1 : 0)
+        expect(result.current.messages.find(message => message.id === 'assistant-save-failed')).toMatchObject({
+            status: 'failed',
+            parts: [
+                { type: 'text', text: '模型已经生成的回答' },
+                { type: 'text', text: '回答未能保存，离开页面后可能无法找回。' },
+            ],
+        })
+        expect(result.current.streamRecoveryStatus).toBe('terminal')
         expect(result.current.streamCompletionRevision).toBe(0)
     })
 

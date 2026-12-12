@@ -401,6 +401,196 @@ describe('createChatService', () => {
         expect(ndjson).not.toContain('{"delta":"hello","partId":"answer","type":"text-delta"}\n')
     })
 
+    it.each([false, true])('普通 chat 先保存完整答案再发送终态（保存失败 %s）', async saveFails => {
+        const runStartedAt = new Date('2026-10-02T00:00:00.000Z')
+        vi.setSystemTime(runStartedAt)
+        runtimeMocks.run.mockImplementation(
+            async ({
+                writeChunk,
+                writeTerminalChunk,
+            }: {
+                writeChunk: (chunk: ChatStreamChunk) => void
+                writeTerminalChunk: (chunk: ChatStreamChunk, state: 'completed') => Promise<void>
+            }) => {
+                writeChunk({ messageId: 'answer-message', type: 'start' })
+                writeChunk({ partId: 'answer', type: 'text-start' })
+                writeChunk({ delta: 'hello', partId: 'answer', type: 'text-delta' })
+                writeChunk({ partId: 'answer', type: 'text-end' })
+                await writeTerminalChunk({ type: 'finish' }, 'completed')
+            }
+        )
+
+        let sequence = 0
+        const projectChunk = vi.fn(async ({ chunk, runId, terminalState }) => {
+            sequence += 1
+            return {
+                eventId: `postgres-event-${sequence}`,
+                eventKind: terminalState ? 'terminal' : 'chunk',
+                payload: chunk as StreamEventEnvelopeDto['payload'],
+                protocolVersion: 1,
+                runId,
+                sequence,
+                ...(terminalState ? { terminal: true, terminalState } : {}),
+            }
+        })
+        const projectRuntimeEvent = vi.fn(({ chunk, runId, sequence: runtimeSequence, terminalState }) => ({
+            eventId: `redis-event-${runtimeSequence}`,
+            eventKind: terminalState ? 'terminal' : 'chunk',
+            payload: chunk as StreamEventEnvelopeDto['payload'],
+            protocolVersion: 1,
+            runId,
+            sequence: runtimeSequence,
+            ...(terminalState ? { terminal: true, terminalState } : {}),
+        }))
+        const terminalOrder: string[] = []
+        const finalize = vi.fn(async () => {
+            terminalOrder.push('postgres')
+            if (saveFails) throw new Error('synthetic database write failure')
+        })
+        const appendEvent = vi.fn(async ({ event }: { event: StreamEventEnvelopeDto }) => {
+            if (event.terminal) terminalOrder.push('redis')
+            return { status: 'stored' as const, event }
+        })
+        const circuit = {
+            allocateSequence: vi.fn(() => ++sequence),
+            getRunState: vi.fn(() => 'available' as const),
+            registerRun: vi.fn(() => 'available' as const),
+            removeRun: vi.fn(),
+        }
+        const markReplayDegraded = vi.fn()
+        const finishRedisRun = vi.fn(async () => undefined)
+
+        const response = await createChatService({
+            completedMessageStore: { finalize },
+            runtimeEventCircuit: circuit,
+            runtimeEventStore: { appendEvent },
+            streamEventProjector: { projectChunk, projectRuntimeEvent },
+            streamExecutionCoordinator: {
+                getCancelRequestedAt: async () => null,
+                startExecution: async ({ execute }) =>
+                    execute({ executionOwnerId: 'execution-owner-redis-success', signal: new AbortController().signal }),
+            },
+            streamRunService: { markReplayDegraded, finishRedisRun },
+        } as never).streamChat(
+            { conversationId: 'redis-success', messages: [] },
+            {
+                ...withStreamRecovery(createResolvedChatContext(), 'run-redis-success'),
+                streamRecovery: {
+                    ...withStreamRecovery(createResolvedChatContext(), 'run-redis-success').streamRecovery!,
+                    eventBackend: 'redis',
+                    runStartedAt,
+                },
+            }
+        )
+
+        const ndjson = await readAllChunks(response)
+
+        expect(terminalOrder).toEqual(['postgres', 'redis'])
+        expect(appendEvent).toHaveBeenCalledTimes(5)
+        expect(finalize).toHaveBeenCalledWith(
+            expect.objectContaining({ terminalSequence: 5, parts: [expect.objectContaining({ text: 'hello' })] }),
+            { replayState: 'available' }
+        )
+        expect(projectChunk).not.toHaveBeenCalled()
+        expect(markReplayDegraded).not.toHaveBeenCalled()
+        expect(ndjson).toContain('hello')
+        expect(ndjson).toContain(saveFails ? '"terminalState":"failed"' : '"terminalState":"completed"')
+        if (saveFails) {
+            expect(ndjson).not.toContain('"terminalState":"completed"')
+            expect(ndjson).toContain('回答未能保存')
+            expect(finishRedisRun).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', terminalSequence: 5 }))
+        }
+    })
+
+    it.each(['首次写入失败', '活跃回放窗口到期'] as const)('Redis %s后保持当前连接直出，并停止后续 Redis 写入', async scenario => {
+        const runStartedAt = new Date('2026-10-02T00:00:00.000Z')
+        vi.setSystemTime(runStartedAt)
+        runtimeMocks.run.mockImplementation(
+            async ({
+                writeChunk,
+                writeTerminalChunk,
+            }: {
+                writeChunk: (chunk: ChatStreamChunk) => void
+                writeTerminalChunk: (chunk: ChatStreamChunk, state: 'completed') => Promise<void>
+            }) => {
+                writeChunk({ messageId: 'answer-message', type: 'start' })
+                writeChunk({ partId: 'answer', type: 'text-start' })
+                writeChunk({ delta: 'first', partId: 'answer', type: 'text-delta' })
+                writeChunk({ partId: 'answer', type: 'text-end' })
+                await writeTerminalChunk({ type: 'finish' }, 'completed')
+            }
+        )
+
+        let sequence = 0
+        let runState: 'available' | 'degraded' = 'available'
+        let onDegraded: (() => void | Promise<void>) | undefined
+        const projectRuntimeEvent = vi.fn(({ chunk, runId, sequence: runtimeSequence, terminalState }) => ({
+            eventId: `degraded-event-${runtimeSequence}`,
+            eventKind: terminalState ? 'terminal' : 'chunk',
+            payload: chunk as StreamEventEnvelopeDto['payload'],
+            protocolVersion: 1,
+            runId,
+            sequence: runtimeSequence,
+            ...(terminalState ? { terminal: true, terminalState } : {}),
+        }))
+        const appendEvent = vi.fn(async ({ event }: { event: StreamEventEnvelopeDto }) => {
+            if (scenario === '活跃回放窗口到期') {
+                vi.setSystemTime(new Date('2026-10-02T00:15:00.000Z'))
+                return { status: 'stored' as const, event }
+            }
+            return { status: 'degraded' as const, event }
+        })
+        const circuit = {
+            allocateSequence: vi.fn(() => ++sequence),
+            degradeRun: vi.fn(() => {
+                if (runState === 'degraded') {
+                    return false
+                }
+                runState = 'degraded'
+                void onDegraded?.()
+                return true
+            }),
+            getRunState: vi.fn(() => runState),
+            registerRun: vi.fn((_runId: string, callback: () => void | Promise<void>) => {
+                onDegraded = callback
+                return runState
+            }),
+            removeRun: vi.fn(),
+        }
+        const markReplayDegraded = vi.fn(async () => undefined)
+
+        const response = await createChatService({
+            completedMessageStore: { finalize: vi.fn(async () => undefined) },
+            runtimeEventCircuit: circuit,
+            runtimeEventStore: { appendEvent },
+            streamEventProjector: { projectChunk: vi.fn(), projectRuntimeEvent },
+            streamExecutionCoordinator: {
+                getCancelRequestedAt: async () => null,
+                startExecution: async ({ execute }) =>
+                    execute({ executionOwnerId: 'execution-owner-redis-degraded', signal: new AbortController().signal }),
+            },
+            streamRunService: { markReplayDegraded },
+        } as never).streamChat(
+            { conversationId: 'redis-degraded', messages: [] },
+            {
+                ...withStreamRecovery(createResolvedChatContext(), 'run-redis-degraded'),
+                streamRecovery: {
+                    ...withStreamRecovery(createResolvedChatContext(), 'run-redis-degraded').streamRecovery!,
+                    eventBackend: 'redis',
+                    runStartedAt,
+                },
+            }
+        )
+
+        const ndjson = await readAllChunks(response)
+
+        expect(appendEvent).toHaveBeenCalledTimes(1)
+        expect(markReplayDegraded).toHaveBeenCalledTimes(1)
+        expect(ndjson).toContain('degraded-event-1')
+        expect(ndjson).toContain('degraded-event-2')
+        expect(ndjson).toContain('"terminalState":"completed"')
+    })
+
     it('projects a failed terminal when the resumable executor cannot start', async () => {
         const projectionLog = vi.spyOn(console, 'error').mockImplementation(() => undefined)
         const projectChunk = vi.fn(
@@ -589,6 +779,7 @@ describe('createChatService', () => {
             cancelRequestedAt: null,
             completedAt: null,
             createdAt: now,
+            eventBackend: 'redis',
             executionOwnerId: null,
             failureCode: null,
             id: runId,
@@ -598,6 +789,7 @@ describe('createChatService', () => {
             maxRetainedEvents: 20_000,
             ownerSessionHash,
             publicFailureMessage: null,
+            replayState: 'available',
             retentionUntil: new Date('2026-09-16T00:10:00.000Z'),
             status: 'running',
             terminalSequence: null,

@@ -1,0 +1,50 @@
+name: ai-mind-local
+
+services:
+  postgres:
+    build:
+      context: ..
+      dockerfile: deploy/postgres-pgvector.Dockerfile
+    image: ai-mind-postgres-pgvector:local
+    environment:
+      POSTGRES_DB: ai_mind
+      POSTGRES_PASSWORD: ai_mind
+      POSTGRES_USER: ai_mind
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ai-mind-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ai_mind -d ai_mind
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  redis:
+    image: redis:7.2.16-bookworm@sha256:0637954999d01b7c9ce9167db2da50656e2590d3b884f1c600c5f63bb6e6773c
+    platform: linux/amd64
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    environment:
+      REDISCLI_AUTH: ai-mind-redis-local-health-password
+    ports:
+      - "127.0.0.1:6380:6379"
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=16m
+    mem_limit: 256m
+    read_only: true
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./redis/users.dev.acl:/usr/local/etc/redis/users.acl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --user health ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  ai-mind-postgres-data:

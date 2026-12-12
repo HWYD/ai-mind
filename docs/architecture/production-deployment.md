@@ -15,11 +15,12 @@ GitHub Actions
   -> webapp
 ```
 
-生产环境由三类容器组成：
+v0.6.3 的生产目标包含四个服务，尚未完成线上验收。
 
 - `webapp`
 - `project-assistant-service`
 - `postgres`
+- `redis`（仅用于普通聊天短期补流）
 
 v0.4.6 起，生产 `postgres` 必须使用 PostgreSQL 16 + `pgvector` 能力镜像。不能回退到普通 `postgres:16-bookworm`，否则 UserMemory semantic retrieval 的 `PostgresStore` vector setup 会失败。
 
@@ -74,12 +75,22 @@ deploy/
 
 ```text
 repo deploy/compose.production.yml          -> server /srv/ai-mind/compose.production.yml
+repo deploy/redis/redis.conf               -> server /srv/ai-mind/redis/redis.conf
+repo deploy/scripts/redis-production.sh    -> server /srv/ai-mind/scripts/redis-production.sh
 repo deploy/scripts/deploy-production.sh    -> server /srv/ai-mind/scripts/deploy-production.sh
 repo deploy/scripts/verify-production.sh    -> server /srv/ai-mind/scripts/verify-production.sh
 repo deploy/env/*.production.env.example    -> server /srv/ai-mind/env/*.production.env.example
 ```
 
 服务器执行部署命令时使用服务器路径，不是仓库路径。
+
+## v0.6.3 Redis 与首次升级
+
+- 开发用 `compose.dev.yml`，完整镜像验收用 `compose.local.yml`，生产只用 `compose.production.yml`。三者共用 `redis/redis.conf`。只同步上面列出的生产资产，不上传开发 ACL，不用目录镜像删除服务器文件。
+- 在仓库外的 `webapp.production.env` 设置唯一一行 `REDIS_URL=redis://ai-mind-webapp:<64位小写十六进制随机密码>@redis:6379/0`，实际值不加引号。生产脚本在服务器创建独立的 `env/redis-health.secret` 和只含密码散列的 `redis/users.production.acl`。健康账号仅能 PING，应用账号限于指定命令和 `runtime-event:v1:*`。不要上传生成文件、打印完整 Compose 配置或在命令参数中传入密码。
+- Redis 只连接与 Webapp 共用的 `internal` 网络，不映射端口。容器限额 256 MiB，Redis 限额 128 MiB、noeviction、关闭 RDB/AOF，`/data` 为 tmpfs。重建后补流数据丢失，完整回答由 PostgreSQL 保存。运行时 Webapp 不依赖 Redis 健康，发布须通过 Redis 健康、内存、内网及应用权限检查。
+- 两条发布路径都通过 `scripts/ops/publish-redis.ps1` 从锁定的 Redis 7.2.16-bookworm 索引拉取 linux/amd64 镜像并推送至 TCR。发布端需支持 `docker push --platform`，服务器 Compose 需支持 `up --wait`。使用 TCR 返回的摘要，保留上游镜像许可。应用 tag 不决定 Redis 镜像。
+- 首次升级前先完成 PostgreSQL 备份和恢复验证。用隔离环境演练两条路径、Redis 断开时的实时回答和恢复后的新会话补流。
 
 ## Current Topology
 
@@ -103,6 +114,9 @@ webapp
 webapp
   -> postgres:5432
   -> PostgreSQL 16 + pgvector
+
+webapp
+  -> redis:6379 (internal replay network)
 ```
 
 `project-assistant-service` 不映射宿主机端口，只在 Docker 内网暴露 `8788/tcp`。`postgres` 不映射宿主机 `5432`，只在 Docker 内网暴露 `5432/tcp`。`webapp` 只绑定 `127.0.0.1:3000->3000`。
@@ -113,22 +127,23 @@ webapp
 
 1. 提交代码。
 2. 通过 `v*.*.*` tag 或 workflow dispatch 触发 `Release (TCR)`。
-3. GitHub Actions 构建并推送三个 TCR 镜像。
-4. 同步仓库 `deploy/` 目录内容到服务器 `/srv/ai-mind`。
+3. GitHub Actions 发布三个自建镜像及 Redis 镜像，记录摘要。
+4. 同步上面列出的生产部署资产和共享 Redis 配置。
 5. 同步生产 env 到服务器 `/srv/ai-mind/env`。
 6. 在服务器执行 `/srv/ai-mind/scripts/deploy-production.sh`。
 7. 运行 `verify-production.sh` 生产验收。
 8. 做 UserMemory semantic retrieval 人工 smoke。
 
-GitHub Actions 需要推送同一个 commit sha 对应的三个镜像：
+GitHub Actions 需要推送同一个 commit sha 对应的四个镜像：
 
 ```text
 ai-mind-postgres-pgvector:sha-xxxxxxx
+ai-mind-redis:sha-xxxxxxx  # 部署时使用对应 TCR digest
 ai-mind-webapp:sha-xxxxxxx
 ai-mind-project-assistant-service:sha-xxxxxxx
 ```
 
-`production` tag 可以保留用于人工查看、旧 metadata 兼容和本地手动部署路径。GitHub Actions 正式 release 推荐使用 `sha-xxxxxxx` 作为不可变发布 tag；本地 PowerShell 手动部署路径可以继续使用 `production` tag，但必须同时构建并推送三个生产镜像。
+`production` tag 可以保留用于人工查看、旧 metadata 兼容和本地手动部署路径。GitHub Actions 正式 release 推荐使用 `sha-xxxxxxx` 作为不可变发布 tag；本地 PowerShell 手动部署路径可以继续使用 `production` tag。Redis 始终按 TCR digest 部署。
 
 ## GitHub Actions Build Contract
 
@@ -141,6 +156,7 @@ Release workflow 必须满足：
 - 为 `webapp` 推送 `ai-mind-webapp:sha-xxxxxxx`。
 - 为 `project-assistant-service` 推送 `ai-mind-project-assistant-service:sha-xxxxxxx`。
 - 为 Postgres 推送 `ai-mind-postgres-pgvector:sha-xxxxxxx`。
+- 将锁定的 Redis 镜像推送到 `ai-mind-redis:sha-xxxxxxx`，从发布摘要取 `AI_MIND_REDIS_DIGEST`。
 - 可以同时推送 `production` tag，但不能只推送 `production` tag。
 
 `.github/workflows/ci.yml` 必须在 Docker build checks 中构建 `deploy/postgres-pgvector.Dockerfile`，避免 release 才首次发现 pgvector 镜像构建问题。
@@ -154,8 +170,10 @@ Release workflow 必须满足：
 ```bash
 cd /srv/ai-mind
 
-export TCR_NAMESPACE=<your-tcr-namespace>
+export TCR_NAMESPACE='<your-tcr-namespace>'
 export AI_MIND_IMAGE_TAG=sha-xxxxxxx
+export AI_MIND_REDIS_DIGEST='sha256:<本次发布摘要中的64位十六进制值>'
+export AI_MIND_DESKTOP_CANDIDATE_VERSION='<桌面候选版本号>'
 export PROD_DOMAIN=ai.hwyblog.cloud
 
 bash scripts/deploy-production.sh
@@ -165,16 +183,15 @@ bash scripts/deploy-production.sh
 
 - 校验生产 compose、env 和 verify 脚本存在。
 - 校验 `TCR_NAMESPACE` 和 `AI_MIND_IMAGE_TAG`。
-- 备份当前 `.release.env` 到 `.release.env.previous`。
 - 生成新的 `.release.env`。
-- 执行 `docker compose config`。
-- 拉取三个生产镜像。
+- 执行 `docker compose config --quiet`。
+- 拉取四个镜像，先确认 Redis 正常。
 - 启动 pgvector Postgres。
 - 执行 `pnpm --dir /app db:setup:deploy`。
 - 启动 `webapp` 和 `project-assistant-service`。
-- 等待三个容器 healthy。
+- 等待四个容器 healthy。
 - 执行 `verify-production.sh`。
-- 失败时尽量恢复 `.release.env.previous` 并回滚应用容器。
+- 部署或验收失败时以非零状态退出，保留现场供排查。
 
 `db:setup:deploy` 包含：
 
@@ -191,19 +208,21 @@ UserMemory PostgresStore setup
 
 GitHub Actions 正式 release 路径中，服务器 `.release.env` 由 `deploy-production.sh` 生成，不建议手工维护。
 
-本地 PowerShell 手动部署路径中，`scripts/ops/release-production-local.ps1` 会在本地生产 secrets 目录生成 `.release.env`，并通过 `scripts/ops/sync-production-env.ps1` 上传到服务器。该路径继续使用 `production` tag，但 `.release.env` 必须包含 pgvector Postgres、webapp 和 project-assistant-service 三个镜像。
+本地 PowerShell 手动部署路径中，`scripts/ops/release-production-local.ps1` 会在本地生产 secrets 目录生成 `.release.env`，并通过 `scripts/ops/sync-production-env.ps1` 上传到服务器。该路径继续使用 `production` tag，但 `.release.env` 必须包含 PostgreSQL、Redis、Webapp 和 Project Assistant Service 四个镜像。
 
 当前 `.release.env` 形态：
 
 ```env
 AI_MIND_POSTGRES_IMAGE=ccr.ccs.tencentyun.com/<namespace>/ai-mind-postgres-pgvector
 AI_MIND_POSTGRES_IMAGE_TAG=sha-xxxxxxx
+AI_MIND_REDIS_IMAGE=ccr.ccs.tencentyun.com/<namespace>/ai-mind-redis@sha256:<TCR-digest>
+AI_MIND_REDIS_VERSION=7.2.16-bookworm
 AI_MIND_WEBAPP_IMAGE=ccr.ccs.tencentyun.com/<namespace>/ai-mind-webapp
 AI_MIND_PROJECT_ASSISTANT_SERVICE_IMAGE=ccr.ccs.tencentyun.com/<namespace>/ai-mind-project-assistant-service
 AI_MIND_IMAGE_TAG=sha-xxxxxxx
 ```
 
-如果旧 `.release.env.previous` 没有 `AI_MIND_POSTGRES_IMAGE` 或 `AI_MIND_POSTGRES_IMAGE_TAG`，部署脚本会补齐 pgvector 镜像变量，并使用 `production` tag 作为兼容 fallback。
+两条路径均以当前镜像清单部署。失败后已启动的服务和已执行的数据库迁移不会自动撤销。
 
 ## Production Env Contract
 
@@ -211,6 +230,7 @@ AI_MIND_IMAGE_TAG=sha-xxxxxxx
 
 ```env
 DATABASE_URL=postgresql://ai_mind:<password>@postgres:5432/ai_mind
+REDIS_URL=redis://ai-mind-webapp:<64-lowercase-hex-chars>@redis:6379/0
 AI_MIND_AGENT_RUN_SESSION_SECRET=<server-secret>
 AI_MIND_GRAPH_CHECKPOINT=postgres
 AI_MIND_CHAT_MEMORY_CHECKPOINT=postgres
@@ -256,7 +276,7 @@ GitHub Actions Release (TCR)
   -> server /srv/ai-mind/scripts/deploy-production.sh
 ```
 
-这是 v0.4.6 后的正式发布路径，已覆盖三镜像、sha tag、pgvector Postgres、UserMemory Store setup 和 `verify-production.sh`。
+这是 v0.4.6 后的正式发布路径，已覆盖三个自建镜像、sha tag、pgvector Postgres、UserMemory Store setup 和 `verify-production.sh`。
 
 ### Local PowerShell Ops Flow
 
@@ -291,8 +311,8 @@ scripts/ops/sync-production-env.ps1
 
 - `scripts/ops/release-production-local.ps1 -Deploy -SyncEnv` 是允许的本地手动部署路径。
 - 本地手动部署路径继续使用 `production` tag，保持 v0.4.5 之前的使用习惯。
-- `scripts/ops/release-production-local.ps1` 必须构建并推送 `ai-mind-postgres-pgvector:production`、`ai-mind-webapp:production` 和 `ai-mind-project-assistant-service:production` 三个镜像。
-- `scripts/ops/release-production-local.ps1` 会写入本地生产 secrets 目录下的 `.release.env`，内容必须包含三镜像 release metadata。
+- `scripts/ops/release-production-local.ps1` 必须构建并推送 `ai-mind-postgres-pgvector:production`、`ai-mind-webapp:production` 和 `ai-mind-project-assistant-service:production` 三个镜像，另推送 Redis 并记录目标摘要。
+- `scripts/ops/release-production-local.ps1` 会写入本地生产 secrets 目录下的 `.release.env`，内容必须包含四个镜像的 release metadata。
 - `scripts/ops/deploy-production.ps1` 在远程部署前必须同步最新 `deploy/` 资产到 `/srv/ai-mind`，避免服务器继续使用旧 compose 或旧 verify 脚本。
 - `scripts/ops/sync-production-env.ps1` 继续作为生产 env 同步工具。
 
@@ -322,6 +342,7 @@ docker compose --env-file .release.env -f compose.production.yml ps
 
 ```text
 postgres healthy
+redis healthy
 webapp healthy
 project-assistant-service healthy
 ```

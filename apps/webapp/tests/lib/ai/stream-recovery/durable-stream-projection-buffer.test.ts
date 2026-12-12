@@ -36,10 +36,18 @@ function structural(type: 'text-start' | 'text-end', partId = 'answer'): AppendS
     }
 }
 
-function createHarness() {
+function createHarness(
+    options: {
+        beforeAppend?: (inputs: readonly AppendStreamEventInput[]) => Promise<void>
+        beforePublish?: (sequence: number) => Promise<void>
+    } = {}
+) {
     let sequence = 0
     const order: string[] = []
     const appendEvents = vi.fn(async (inputs: readonly AppendStreamEventInput[]) => {
+        if (options.beforeAppend) {
+            await options.beforeAppend(inputs)
+        }
         order.push(`persist:${inputs.map(input => input.payload.type).join(',')}`)
         return inputs.map(input => ({
             eventId: `evt_${++sequence}`,
@@ -52,6 +60,9 @@ function createHarness() {
     })
     const publishCommitted = vi.fn(async (event: { sequence: number }) => {
         order.push(`publish:${event.sequence}`)
+        if (options.beforePublish) {
+            await options.beforePublish(event.sequence)
+        }
     })
 
     return {
@@ -271,6 +282,66 @@ describe('durable-stream-projection-buffer', () => {
 
         await expect(buffer.publish(structural('text-start', 'late'))).rejects.toMatchObject({ code: 'PROJECTION_CLOSED' })
         await terminal
+    })
+
+    it('terminal 立即 flush 已缓冲文本，按持久化顺序投递且拒绝后续输入', async () => {
+        let releaseAppend!: () => void
+        let releaseSecondPublish!: () => void
+        const appendGate = new Promise<void>(resolve => {
+            releaseAppend = resolve
+        })
+        const secondPublishGate = new Promise<void>(resolve => {
+            releaseSecondPublish = resolve
+        })
+        const { appendEvents, buffer, order, publishCommitted } = createHarness({
+            beforeAppend: async inputs => {
+                if (inputs.some(input => input.terminalState)) {
+                    await appendGate
+                }
+            },
+            beforePublish: async sequence => {
+                if (sequence === 2) {
+                    await secondPublishGate
+                }
+            },
+        })
+        await buffer.publish(textDelta('first'))
+        await buffer.publish(textDelta('pending'))
+        expect(appendEvents).toHaveBeenCalledTimes(1)
+
+        const terminal = buffer.publish({
+            eventKind: 'terminal',
+            ownerSessionHash,
+            payload: { type: 'finish' },
+            runId,
+            terminalState: 'completed',
+        })
+        let terminalSettled = false
+        void terminal.then(() => {
+            terminalSettled = true
+        })
+        await expect(buffer.publish(textDelta('late'))).rejects.toMatchObject({ code: 'PROJECTION_CLOSED' })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(appendEvents).toHaveBeenCalledTimes(2)
+        expect(appendEvents.mock.calls[1]?.[0]).toMatchObject([
+            { payload: { delta: 'pending', type: 'text-delta' } },
+            { eventKind: 'terminal', payload: { type: 'finish' } },
+        ])
+        expect(publishCommitted.mock.calls.map(call => call[0].sequence)).toEqual([1])
+        expect(terminalSettled).toBe(false)
+
+        releaseAppend()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(publishCommitted.mock.calls.map(call => call[0].sequence)).toEqual([1, 2])
+        expect(terminalSettled).toBe(false)
+
+        releaseSecondPublish()
+        await terminal
+        expect(publishCommitted.mock.calls.map(call => call[0].sequence)).toEqual([1, 2, 3])
+        expect(terminalSettled).toBe(true)
+        await expect(buffer.publish(textDelta('even-later'))).rejects.toMatchObject({ code: 'PROJECTION_CLOSED' })
+        expect(order).toEqual(['persist:text-delta', 'publish:1', 'persist:text-delta,finish', 'publish:2', 'publish:3'])
+        expect(vi.getTimerCount()).toBe(0)
     })
 
     it('在途 flush 在 fail() 后完成不会把 pending 计数扣成负数', async () => {

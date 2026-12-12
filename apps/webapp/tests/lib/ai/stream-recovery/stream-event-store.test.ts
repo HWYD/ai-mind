@@ -148,6 +148,7 @@ function createRun(overrides: Partial<StreamRunRecord> = {}): StreamRunRecord {
         cancelRequestedAt: null,
         completedAt: null,
         createdAt: now,
+        eventBackend: 'redis',
         executionOwnerId: null,
         failureCode: null,
         id: runId,
@@ -157,12 +158,13 @@ function createRun(overrides: Partial<StreamRunRecord> = {}): StreamRunRecord {
         maxRetainedEvents: 20_000,
         ownerSessionHash,
         publicFailureMessage: null,
+        replayState: 'available',
         retentionUntil,
         status: 'running',
         terminalSequence: null,
         updatedAt: now,
         ...overrides,
-    }
+    } as StreamRunRecord
 }
 
 function createStore(fake: FakeStreamRecoveryPrisma) {

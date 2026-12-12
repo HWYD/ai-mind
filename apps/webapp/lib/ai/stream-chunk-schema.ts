@@ -39,7 +39,7 @@ const publicSourceUrlSchema = z
         }
     })
 
-const publicSourceRecordSchema = strictObject({
+export const publicSourceRecordSchema = strictObject({
     originTool: z.enum(publicSourceOriginTools),
     snippet: z.string().trim().min(1).max(500).optional(),
     sourceId: z.string().trim().min(1).max(128),

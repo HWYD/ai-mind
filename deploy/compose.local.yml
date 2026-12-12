@@ -1,6 +1,30 @@
 name: ai-mind-image-check
 
 services:
+  redis:
+    image: redis:7.2.16-bookworm@sha256:0637954999d01b7c9ce9167db2da50656e2590d3b884f1c600c5f63bb6e6773c
+    platform: linux/amd64
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+    read_only: true
+    mem_limit: 256m
+    environment:
+      REDISCLI_AUTH: ai-mind-redis-local-health-password
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=16m
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./redis/users.dev.acl:/usr/local/etc/redis/users.acl:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli --user health ping | grep -qx PONG
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
   postgres:
     build:
       context: ..

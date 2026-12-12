@@ -77,6 +77,27 @@ describeWithDatabase('stream recovery PostgreSQL integration', () => {
         ).resolves.toBe(1)
     })
 
+    it('persists Redis only for ordinary chat and keeps special streams on PostgreSQL', async () => {
+        const service = new StreamRunService()
+        const ownerSessionHash = createOwnerSessionHash()
+        const chat = await service.createOrReuseRun({
+            idempotencyKey: `redis-chat-${crypto.randomUUID()}`,
+            kind: 'chat',
+            ownerSessionHash,
+            request: { message: 'ordinary chat' },
+        })
+        const tasklist = await service.createOrReuseRun({
+            idempotencyKey: `postgres-tasklist-${crypto.randomUUID()}`,
+            kind: 'tasklist_agent',
+            ownerSessionHash,
+            request: { message: 'special stream' },
+        })
+        createdRunIds.push(chat.request.runId, tasklist.request.runId)
+
+        expect(chat).toMatchObject({ run: { eventBackend: 'redis', replayState: 'available' }, type: 'created' })
+        expect(tasklist).toMatchObject({ run: { eventBackend: 'postgres', replayState: 'available' }, type: 'created' })
+    })
+
     it('enforces the nullable one-to-one AgentRun relation in PostgreSQL', async () => {
         const ownerSessionHash = createOwnerSessionHash()
         const suffix = crypto.randomUUID()

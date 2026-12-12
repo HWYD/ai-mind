@@ -1,3 +1,16 @@
 #!/usr/bin/env bash
 
+# 按新增路径检查，避免重命名或强制暂存绕过忽略规则。历史规格仍可维护。
+if ! git diff --cached --quiet --no-renames --diff-filter=A -- \
+    ':(top,icase)specs' ':(top,icase).specify/feature.json' \
+    ':(top,icase).specify/agent-context.local.md' ':(top,icase).superpowers'; then
+    echo "提交已停止。请取消暂存本地规格、指针或工作快照。" >&2
+    exit 1
+fi
+
+if ! git diff --cached --quiet -- AGENTS.md && git grep --cached -q '<!-- SPECKIT START -->' -- AGENTS.md; then
+    echo "当前计划指针应写入 .specify/agent-context.local.md，请检查 AGENTS.md。" >&2
+    exit 1
+fi
+
 npx lint-staged

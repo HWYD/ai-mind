@@ -39,6 +39,8 @@ yarn-error.log*
 !**/.env.development
 
 # deployment env
+**/users.production.acl
+**/redis-health.secret
 deploy/env/*.env
 deploy/env/*.production.env
 deploy/env/*.local.env
@@ -91,8 +93,11 @@ private-folder/*
 .codex/tmp/
 /.tmp-instant-mind-*.png
 
-# spec-kit local state
-.specify/feature.json
+# Spec Kit: pre-v0.6.3 tracked specs remain public history.
+/specs/
+/.specify/feature.json
+/.specify/agent-context.local.md
+/.superpowers/
 
 # local desktop verification evidence
 /.artifacts/

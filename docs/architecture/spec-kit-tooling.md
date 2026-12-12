@@ -102,6 +102,23 @@ official Spec Kit scripts 会优先通过 `SPECIFY_FEATURE_DIRECTORY` 或 `.spec
 
 AI Mind 当前仍以 `specs/<version-topic>/` 作为正式版本工作区。执行 official scripts 时，可以显式设置 `SPECIFY_FEATURE_DIRECTORY` 指向当前版本目录；`.specify/feature.json` 只是本地当前 feature 指针，不是长期事实源，也不应提交。
 
+## Local specs
+
+从 v0.6.3 起，开发规格留在本机。GitHub 保留截至 v0.6.2 已跟踪的[历史规格](../../specs/)。公开克隆可以直接构建和运行项目。阅读后续版本时，请查看[版本设计](../versions/)、[发布记录](../releases/)、[交付清单](../tasklists/) 与 [ADR](../adr/)。
+
+### 开发与公开
+
+- 继续在当前版本目录内使用 Spec Kit。当前计划由本地 `.specify/feature.json` 定位，agent-context 将派生的计划路径写入 `.specify/agent-context.local.md`。新克隆缺少指针时，先恢复本地工作区或为新版本初始化指针，避免选中旧归档。
+- 公开文档和 PR 自行说明决策、行为、验证结果与限制。不要把本地规格、工作快照、内部链接或任务原文复制到公开材料与 Issues。
+- Git 默认忽略新增规格。启用 Husky 后，提交前还会拦截新增规格和本地指针。已跟踪的历史文件修改仍会被 Git 记录。不要绕过检查或把本地材料放进历史文件。Docker 构建上下文排除规格及工作快照。
+- 忽略规则仅作用于采用这些规则的工作树。编辑器可能在本机创建独立的 Git 快照引用。向公开仓库推送时只推送目标分支或标签，避免 `git push --mirror` 将本地快照一并发布。
+
+### 备份和恢复
+
+1. 版本交付、清理工作区或更换设备前，在仓库根目录执行 `pnpm specs:backup`。每次在用户主目录下的 `AI-Mind-Backups/` 新建带时间戳的目录，保存未跟踪的规格及现有本地指针，保留相对路径。命令按需执行，不上传文件。
+2. 确认命令成功并检查备份目录。备份为本地明文，建议另外复制到受保护的离线磁盘。执行 `git clean -fdx` 可能删除工作区里的忽略文件。
+3. 恢复时在新克隆中将备份里的 `specs/` 和 `.specify/` 合并到同名目录。若已有同名文件，先比较内容，保留最新修改。检查 `feature_directory` 指向正确版本，并用 `git status --short` 确认本地规格未列为待提交文件。
+
 ## AI Mind Adapter Layer
 
 AI Mind 的项目约束不写进 official skills 本体，而是放在 adapter layer：

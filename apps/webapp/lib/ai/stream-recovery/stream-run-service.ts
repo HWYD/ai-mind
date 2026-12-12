@@ -3,11 +3,14 @@ import { createHash } from 'node:crypto'
 import { getPrismaClient } from '@ai-mind/database'
 
 import {
+    type CompletedRunFinalState,
+    completedRunFinalStateSchema,
     type StreamCursor,
     streamCursorSchema,
     type StreamReplayDescriptor,
     streamReplayDescriptorSchema,
     type StreamRunStatusDto,
+    type StreamTerminalStateDto,
 } from '@/lib/ai/stream-recovery/contracts'
 import type { StreamRunKindDto, StreamRunRecord } from '@/lib/ai/stream-recovery/stream-event-store'
 
@@ -75,6 +78,7 @@ export type SafeStreamFinalState = {
     terminalSequence: number | null
     canRetrieveFinalState: boolean
     canRestart: boolean
+    finalState?: CompletedRunFinalState
     failureCode?: string
     publicFailureMessage?: string
 }
@@ -109,18 +113,39 @@ type StreamRunDelegate = {
             kind: StreamRunKindDto
             ownerSessionHash: string
             agentRunId?: string
+            eventBackend: 'postgres' | 'redis'
             status: StreamRunStatusDto
+            replayState: 'available'
             retentionUntil: Date
             maxRetainedEvents: number
             maxEventPayloadBytes: number
         }
     }): Promise<StreamRunRecord>
     findUnique(args: { where: { id: string } }): Promise<StreamRunRecord | null>
+    update(args: { where: { id: string }; data: { replayState: 'degraded' } }): Promise<StreamRunRecord>
+    updateMany(args: {
+        where: { id: string; ownerSessionHash: string; eventBackend: 'redis'; status: 'running'; terminalSequence: null }
+        data: {
+            completedAt: Date
+            failureCode?: string
+            lastSequence: number
+            publicFailureMessage?: string
+            replayState?: 'degraded'
+            status: Exclude<StreamTerminalStateDto, 'completed'>
+            terminalSequence: number
+        }
+    }): Promise<{ count: number }>
 }
 
 type StreamRunServicePrismaClient = {
     streamRequest: StreamRequestDelegate
     streamRun: StreamRunDelegate
+    completedAssistantMessage: {
+        findUnique(args: {
+            where: { streamRunId: string; ownerSessionHash: string }
+            select: { id: true; role: true; parts: true; createdAt: true; sourceRunKind: true }
+        }): Promise<{ id: string; role: string; parts: unknown; createdAt: Date; sourceRunKind: StreamRunKindDto } | null>
+    }
     $transaction<T>(callback: (transaction: Pick<StreamRunServicePrismaClient, 'streamRequest' | 'streamRun'>) => Promise<T>): Promise<T>
 }
 
@@ -184,10 +209,12 @@ export class StreamRunService {
                     data: {
                         ...(input.agentRunId ? { agentRunId: input.agentRunId } : {}),
                         ...(input.runId ? { id: input.runId } : {}),
+                        eventBackend: input.kind === 'chat' ? 'redis' : 'postgres',
                         kind: input.kind,
                         maxEventPayloadBytes: defaultMaxEventPayloadBytes,
                         maxRetainedEvents: defaultMaxRetainedEvents,
                         ownerSessionHash: input.ownerSessionHash,
+                        replayState: 'available',
                         retentionUntil,
                         status: 'running',
                     },
@@ -300,6 +327,10 @@ export class StreamRunService {
         }
 
         const run = await this.getOwnedRun(parsedCursor.data.runId, input.ownerSessionHash)
+        if (run.eventBackend === 'redis') {
+            // Redis 尾部决定是否超前，保留期也以 Redis key 为准。
+            return run
+        }
         const now = input.now ?? new Date()
 
         if (now > run.retentionUntil) {
@@ -313,15 +344,72 @@ export class StreamRunService {
         return run
     }
 
+    async markReplayDegraded(input: { runId: string; ownerSessionHash: string }): Promise<StreamRunRecord> {
+        const run = await this.getOwnedRun(input.runId, input.ownerSessionHash)
+
+        if (run.replayState === 'degraded') {
+            return run
+        }
+
+        return this.prisma.streamRun.update({
+            data: { replayState: 'degraded' },
+            where: { id: run.id },
+        })
+    }
+
+    async finishRedisRun(input: {
+        runId: string
+        ownerSessionHash: string
+        status: Exclude<StreamTerminalStateDto, 'completed'>
+        terminalSequence: number
+        replayDegraded: boolean
+        failureCode?: string
+        publicFailureMessage?: string
+    }): Promise<void> {
+        await this.prisma.streamRun.updateMany({
+            where: {
+                id: input.runId,
+                ownerSessionHash: input.ownerSessionHash,
+                eventBackend: 'redis',
+                status: 'running',
+                terminalSequence: null,
+            },
+            data: {
+                completedAt: new Date(),
+                failureCode: input.failureCode,
+                lastSequence: input.terminalSequence,
+                publicFailureMessage: input.publicFailureMessage,
+                ...(input.replayDegraded ? { replayState: 'degraded' } : {}),
+                status: input.status,
+                terminalSequence: input.terminalSequence,
+            },
+        })
+    }
+
     async getSafeFinalState(input: { runId: string; ownerSessionHash: string; now?: Date }): Promise<SafeStreamFinalState> {
         const run = await this.getOwnedRun(input.runId, input.ownerSessionHash)
         const now = input.now ?? new Date()
-        const canRetrieveFinalState = now <= run.retentionUntil
+        let finalState: CompletedRunFinalState | undefined
+        if (run.eventBackend === 'redis' && run.status === 'completed') {
+            const message = await this.prisma.completedAssistantMessage.findUnique({
+                select: { createdAt: true, id: true, parts: true, role: true, sourceRunKind: true },
+                where: { ownerSessionHash: input.ownerSessionHash, streamRunId: run.id },
+            })
+            if (message?.sourceRunKind === 'chat') {
+                finalState = completedRunFinalStateSchema.safeParse({
+                    status: 'completed',
+                    source: 'postgres',
+                    message: { createdAt: message.createdAt.toISOString(), id: message.id, parts: message.parts, role: message.role },
+                }).data
+            }
+        }
+        const canRetrieveFinalState = run.eventBackend === 'redis' ? Boolean(finalState) : now <= run.retentionUntil
         const isTerminal = terminalRunStatuses.has(run.status)
 
         return {
             canRestart: !canRetrieveFinalState || isTerminal,
             canRetrieveFinalState,
+            ...(finalState ? { finalState } : {}),
             lastSequence: run.lastSequence,
             runId: run.id,
             status: run.status,

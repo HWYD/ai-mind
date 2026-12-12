@@ -1,6 +1,6 @@
 {
     "name": "@ai-mind/workspace",
-    "version": "0.6.2",
+    "version": "0.6.3",
     "packageManager": "pnpm@10.34.0",
     "engines": {
         "node": ">=22.0.0 <23.0.0"
@@ -11,10 +11,16 @@
         "dev": "pnpm dev:db && node scripts/dev/run-local-env.mjs pnpm exec turbo run dev --filter=@ai-mind/webapp --filter=@ai-mind/project-assistant-service",
         "dev:watch": "pnpm dev:db && node scripts/dev/run-local-env.mjs node scripts/dev/run-turbo-stack-watch.mjs",
         "dev:webapp:db": "pnpm dev:db && node scripts/dev/run-local-env.mjs pnpm exec turbo run dev --filter=@ai-mind/webapp",
-        "dev:db": "node scripts/dev/prepare-local-postgres.mjs",
-        "dev:db:logs": "docker compose -f deploy/compose.dev-postgres.yml logs -f postgres",
-        "dev:db:down": "docker compose -f deploy/compose.dev-postgres.yml down",
+        "dev:infra": "docker compose -f deploy/compose.dev.yml up -d --wait --wait-timeout 90",
+        "dev:infra:down": "docker compose -f deploy/compose.dev.yml down",
+        "dev:infra:logs": "docker compose -f deploy/compose.dev.yml logs -f",
+        "dev:db": "docker compose -f deploy/compose.dev.yml up -d --wait --wait-timeout 90 postgres",
+        "dev:db:logs": "docker compose -f deploy/compose.dev.yml logs -f postgres",
         "dev:db:setup": "pnpm dev:db && node scripts/dev/setup-local-postgres.mjs",
+        "dev:redis": "docker compose -f deploy/compose.dev.yml up -d --wait --wait-timeout 90 redis",
+        "dev:redis:logs": "docker compose -f deploy/compose.dev.yml logs -f redis",
+        "dev:redis:reset": "docker compose -f deploy/compose.dev.yml up -d --force-recreate --wait --wait-timeout 90 redis",
+        "specs:backup": "node scripts/dev/backup-local-specs.mjs",
         "dev:webapp": "pnpm --dir apps/webapp dev",
         "dev:desktop": "pnpm dev:db && node scripts/dev/run-local-env.mjs pnpm exec turbo run dev --filter=@ai-mind/webapp --filter=@ai-mind/desktop",
         "dev:pas": "pnpm --dir apps/project-assistant-service dev",

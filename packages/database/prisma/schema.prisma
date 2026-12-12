@@ -85,6 +85,16 @@ enum StreamEventKind {
   terminal
 }
 
+enum StreamEventBackend {
+  postgres
+  redis
+}
+
+enum StreamReplayState {
+  available
+  degraded
+}
+
 model AgentRun {
   id                 String                @id @default(uuid()) @db.Uuid
   conversationId     String                @map("conversation_id")
@@ -163,34 +173,55 @@ model StreamRequest {
 }
 
 model StreamRun {
-  id                   String          @id @default(uuid()) @db.Uuid
-  kind                 StreamRunKind
-  ownerSessionHash     String          @map("owner_session_hash") @db.VarChar(64)
-  agentRunId           String?         @map("agent_run_id") @db.Uuid
-  status               StreamRunStatus
-  lastSequence         Int             @default(0) @map("last_sequence")
-  terminalSequence     Int?            @map("terminal_sequence")
-  retentionUntil       DateTime        @map("retention_until") @db.Timestamptz(6)
-  executionOwnerId     String?         @map("execution_owner_id") @db.VarChar(128)
-  cancelRequestedAt    DateTime?       @map("cancel_requested_at") @db.Timestamptz(6)
-  maxRetainedEvents    Int             @default(20000) @map("max_retained_events")
-  maxEventPayloadBytes Int             @default(262144) @map("max_event_payload_bytes")
-  failureCode          String?         @map("failure_code") @db.VarChar(128)
-  publicFailureMessage String?         @map("public_failure_message") @db.VarChar(1000)
-  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
-  completedAt          DateTime?       @map("completed_at") @db.Timestamptz(6)
-  request              StreamRequest?
-  agentRun             AgentRun?       @relation(fields: [agentRunId], references: [id], onDelete: SetNull)
-  imageGenerationRun   ImageGenerationRun?
-  events               StreamEvent[]
+  id                        String                     @id @default(uuid()) @db.Uuid
+  kind                      StreamRunKind
+  eventBackend              StreamEventBackend         @default(postgres) @map("event_backend")
+  replayState               StreamReplayState          @default(available) @map("replay_state")
+  ownerSessionHash          String                     @map("owner_session_hash") @db.VarChar(64)
+  agentRunId                String?                    @map("agent_run_id") @db.Uuid
+  status                    StreamRunStatus
+  lastSequence              Int                        @default(0) @map("last_sequence")
+  terminalSequence          Int?                       @map("terminal_sequence")
+  retentionUntil            DateTime                   @map("retention_until") @db.Timestamptz(6)
+  executionOwnerId          String?                    @map("execution_owner_id") @db.VarChar(128)
+  cancelRequestedAt         DateTime?                  @map("cancel_requested_at") @db.Timestamptz(6)
+  maxRetainedEvents         Int                        @default(20000) @map("max_retained_events")
+  maxEventPayloadBytes      Int                        @default(262144) @map("max_event_payload_bytes")
+  failureCode               String?                    @map("failure_code") @db.VarChar(128)
+  publicFailureMessage      String?                    @map("public_failure_message") @db.VarChar(1000)
+  createdAt                 DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt               DateTime?                  @map("completed_at") @db.Timestamptz(6)
+  request                   StreamRequest?
+  agentRun                  AgentRun?                  @relation(fields: [agentRunId], references: [id], onDelete: SetNull)
+  imageGenerationRun        ImageGenerationRun?
+  completedAssistantMessage CompletedAssistantMessage?
+  events                    StreamEvent[]
 
+  @@unique([agentRunId])
   @@index([ownerSessionHash])
   @@index([kind, status])
   @@index([status, retentionUntil])
   @@index([retentionUntil])
-  @@unique([agentRunId])
   @@map("stream_runs")
+}
+
+model CompletedAssistantMessage {
+  id                String        @id
+  streamRunId       String        @unique @map("stream_run_id") @db.Uuid
+  conversationId    String        @map("conversation_id")
+  ownerSessionHash  String        @map("owner_session_hash") @db.VarChar(64)
+  role              String        @default("assistant") @db.VarChar(9)
+  parts             Json
+  payloadByteLength Int           @map("payload_byte_length")
+  payloadSha256     String        @map("payload_sha256") @db.VarChar(64)
+  sourceRunKind     StreamRunKind @default(chat) @map("source_run_kind")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  streamRun         StreamRun     @relation(fields: [streamRunId], references: [id], onDelete: Restrict)
+
+  @@index([ownerSessionHash, conversationId], map: "completed_assistant_messages_owner_session_hash_conversatio_idx")
+  @@map("completed_assistant_messages")
 }
 
 model ImageGenerationRun {

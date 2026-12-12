@@ -4,6 +4,8 @@ import { type ChunkWriter, createNdjsonChunkWriter } from '@ai-mind/stream-core/
 
 import type { AgentRunService } from '@/lib/ai/agent-runs'
 import { isAbortError, isInvalidSkillError } from '@/lib/ai/error-utils'
+import { CompletedAssistantMessageAccumulator } from '@/lib/ai/messages/completed-assistant-message-accumulator'
+import { CompletedAssistantMessageStore } from '@/lib/ai/messages/completed-assistant-message-store'
 import { createChatModel, getModelProviderConfig } from '@/lib/ai/model-provider'
 import { ChatOrchestrator } from '@/lib/ai/runtime/chat-orchestrator'
 import { generalReActObserver } from '@/lib/ai/runtime/general-react-agent/general-react-agent-observer'
@@ -19,6 +21,12 @@ import { VERSION_PLAN_TASKLIST_AGENT_NAME } from '@/lib/ai/runtime/version-plan-
 import type { TasklistAgentModelSet } from '@/lib/ai/runtime/version-plan-tasklist-agent/model/tasklist-agent-model-set'
 import type { StreamEventEnvelopeDto, StreamTerminalStateDto } from '@/lib/ai/stream-recovery/contracts'
 import { DurableStreamProjectionBuffer } from '@/lib/ai/stream-recovery/durable-stream-projection-buffer'
+import { RedisStreamEventStore } from '@/lib/ai/stream-recovery/redis-stream-event-store'
+import {
+    getSharedRuntimeEventCircuit,
+    type RuntimeEventCircuit,
+    type RuntimeEventStore,
+} from '@/lib/ai/stream-recovery/runtime-event-store'
 import { StreamEventProjector } from '@/lib/ai/stream-recovery/stream-event-projector'
 import { StreamEventStoreError } from '@/lib/ai/stream-recovery/stream-event-store'
 import {
@@ -26,6 +34,7 @@ import {
     StreamExecutionCoordinator,
     StreamExecutionCoordinatorError,
 } from '@/lib/ai/stream-recovery/stream-execution-coordinator'
+import { StreamRunService } from '@/lib/ai/stream-recovery/stream-run-service'
 import type { ChatRequest } from '@/lib/ai/types/chat'
 
 export type { ChatExecutionContext, ResolvedChatExecutionContext } from '@/lib/ai/runtime/types'
@@ -41,19 +50,31 @@ interface StreamExecutorOptions {
         chunk: ChatStreamChunk,
         terminalState: StreamTerminalStateDto,
         options?: { explicitCancellation?: true }
-    ) => Promise<void>
+    ) => Promise<boolean | void>
 }
 
 interface ChatServiceDependencies {
+    completedMessageStore?: Pick<CompletedAssistantMessageStore, 'finalize'>
     imageGenerationRunCoordinator?: Pick<ImageGenerationRunCoordinator, 'run'>
-    streamEventProjector?: Pick<StreamEventProjector, 'projectChunk'> & Partial<Pick<StreamEventProjector, 'projectChunks'>>
+    runtimeEventCircuit?: Pick<RuntimeEventCircuit, 'allocateSequence' | 'degradeRun' | 'getRunState' | 'registerRun' | 'removeRun'>
+    runtimeEventStore?: Pick<RuntimeEventStore, 'appendEvent'>
+    streamEventProjector?: Pick<StreamEventProjector, 'projectChunk'> &
+        Partial<Pick<StreamEventProjector, 'projectChunks' | 'projectRuntimeEvent'>>
     streamExecutionCoordinator?: Pick<StreamExecutionCoordinator, 'startExecution'> &
         Partial<Pick<StreamExecutionCoordinator, 'getCancelRequestedAt'>>
+    streamRunService?: Pick<StreamRunService, 'markReplayDegraded'> & Partial<Pick<StreamRunService, 'finishRedisRun'>>
 }
 
 interface ResumableStreamWriterOptions {
     context: ChatExecutionContext & { resolvedModelSelection?: ResolvedChatExecutionContext['resolvedModelSelection'] }
-    getProjector: () => Pick<StreamEventProjector, 'projectChunk'> & Partial<Pick<StreamEventProjector, 'projectChunks'>>
+    deferCleanup: (cleanup: () => void | Promise<void>) => void
+    getCompletedMessageStore: () => Pick<CompletedAssistantMessageStore, 'finalize'>
+    getProjector: () => Pick<StreamEventProjector, 'projectChunk'> &
+        Partial<Pick<StreamEventProjector, 'projectChunks' | 'projectRuntimeEvent'>>
+    getRuntimeEventCircuit: () => Pick<RuntimeEventCircuit, 'allocateSequence' | 'degradeRun' | 'getRunState' | 'registerRun' | 'removeRun'>
+    getRuntimeEventStore: () => Pick<RuntimeEventStore, 'appendEvent'>
+    getStreamRunService: () => Pick<StreamRunService, 'markReplayDegraded'>
+    finishRedisRun: StreamRunService['finishRedisRun']
     writer: ChunkWriter
 }
 
@@ -148,15 +169,128 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
         chunk: ChatStreamChunk,
         terminalState: StreamTerminalStateDto,
         options?: { explicitCancellation?: true }
-    ) => Promise<void>
+    ) => Promise<boolean | void>
 } {
     let projectionError: unknown
-    let terminalWrite: Promise<void> | undefined
+    let terminalWrite: Promise<boolean | void> | undefined
     let publishChain = Promise.resolve()
+    const recovery = options.context.streamRecovery!
+    const usesRedisRuntimeEvents = recovery.eventBackend === 'redis'
+    const runtimeEventCircuit = usesRedisRuntimeEvents ? options.getRuntimeEventCircuit() : undefined
+    const activeReplayExpiresAt = new Date((recovery.runStartedAt?.getTime() ?? Date.now()) + 15 * 60 * 1000)
+    let accumulator: CompletedAssistantMessageAccumulator | undefined
+    let completionSaved = false
+    let persistDegradation: Promise<unknown> | undefined
+
+    if (runtimeEventCircuit) {
+        runtimeEventCircuit.registerRun(recovery.runId, () => {
+            persistDegradation = options
+                .getStreamRunService()
+                .markReplayDegraded({ ownerSessionHash: recovery.ownerSessionHash, runId: recovery.runId })
+                .catch(() => undefined)
+        })
+        options.deferCleanup(() => runtimeEventCircuit.removeRun(recovery.runId))
+    }
+
+    const projectRedisEvent = async (chunk: ChatStreamChunk, terminalState?: StreamTerminalStateDto): Promise<StreamEventEnvelopeDto> => {
+        const circuit = runtimeEventCircuit!
+        const projector = options.getProjector()
+        if (!projector.projectRuntimeEvent) {
+            throw new StreamEventStoreError('STREAM_EVENT_INVALID', 'Redis runtime projection is unavailable.')
+        }
+        const sequence = circuit.allocateSequence(recovery.runId)
+        const project = (payload: ChatStreamChunk, state?: StreamTerminalStateDto) =>
+            projector.projectRuntimeEvent!({ chunk: payload, runId: recovery.runId, sequence, ...(state ? { terminalState: state } : {}) })
+
+        let event = project(chunk, terminalState)
+        if (circuit.getRunState(recovery.runId) === 'available' && Date.now() >= activeReplayExpiresAt.getTime()) {
+            circuit.degradeRun(recovery.runId)
+        }
+
+        if (!event.terminal) {
+            if (event.payload.type === 'start') {
+                accumulator = new CompletedAssistantMessageAccumulator({
+                    assistantMessageId: event.payload.messageId,
+                    conversationId: options.context.validatedConversationId,
+                    createdAt: new Date().toISOString(),
+                    ownerSessionHash: recovery.ownerSessionHash,
+                    role: 'assistant',
+                    sourceRunKind: 'chat',
+                    streamRunId: recovery.runId,
+                })
+            }
+            accumulator?.appendEnvelope(event)
+        } else if (event.terminalState === 'completed') {
+            try {
+                if (!accumulator) {
+                    throw new Error('Completed chat has no assistant message.')
+                }
+                await options.getCompletedMessageStore().finalize(accumulator.createCandidate({ terminalSequence: sequence }), {
+                    replayState: circuit.getRunState(recovery.runId),
+                })
+                completionSaved = true
+            } catch {
+                event = project(
+                    {
+                        errorCode: 'RUNTIME_INVARIANT_FAILED',
+                        message: '回答未能保存，离开页面后可能无法找回。',
+                        retryable: false,
+                        scope: 'runtime',
+                        stage: 'runtime',
+                        type: 'error',
+                    },
+                    'failed'
+                )
+            }
+        }
+
+        if (circuit.getRunState(recovery.runId) === 'available') {
+            try {
+                const result = await options.getRuntimeEventStore().appendEvent({
+                    event,
+                    expiresAt: event.terminal ? new Date(Date.now() + 10 * 60 * 1000) : activeReplayExpiresAt,
+                })
+                if (result.status === 'degraded') {
+                    circuit.degradeRun(recovery.runId)
+                }
+            } catch {
+                circuit.degradeRun(recovery.runId)
+            }
+        }
+
+        if (event.terminal) {
+            await persistDegradation
+            if (event.terminalState && event.terminalState !== 'completed') {
+                await options
+                    .finishRedisRun({
+                        runId: recovery.runId,
+                        ownerSessionHash: recovery.ownerSessionHash,
+                        terminalSequence: sequence,
+                        status: event.terminalState,
+                        replayDegraded: circuit.getRunState(recovery.runId) === 'degraded',
+                        ...(event.payload.type === 'error'
+                            ? { failureCode: event.payload.errorCode, publicFailureMessage: event.payload.message }
+                            : {}),
+                    })
+                    .catch(() => circuit.degradeRun(recovery.runId))
+            }
+        }
+
+        return event
+    }
 
     const buffer = new DurableStreamProjectionBuffer({
         appendEvents: async (inputs, projectionOptions) => {
             const projector = options.getProjector()
+            if (runtimeEventCircuit) {
+                const events: StreamEventEnvelopeDto[] = []
+                for (const input of inputs) {
+                    events.push(await projectRedisEvent(input.payload as ChatStreamChunk, input.terminalState))
+                }
+
+                return events
+            }
+
             if (projector.projectChunks) {
                 return projector.projectChunks(
                     inputs.map(input => ({
@@ -228,17 +362,32 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
             }
         },
         getProjectionError: () => projectionError,
-        // StreamLifecycle、static parts 和 Memory status 都是同步调用 WriteChunk 的旧调用面。
-        // 这里吞掉每个未 await 的 rejection，同时由 publishChain/drain 统一暴露首个投影失败并保持顺序。
-        writeChunk: chunk => {
-            void projectChunk(chunk).catch(error => {
-                projectionError ??= error
-            })
-        },
+        // ReAct 等待投递以承接背压，旧的同步调用仍由 drain 统一处理投影失败。
+        writeChunk: chunk => projectChunk(chunk).catch(() => undefined),
         writeTerminalChunk: (chunk, terminalState, terminalOptions) => {
             if (!terminalWrite) {
                 terminalWrite = (async () => {
-                    if (terminalOptions?.explicitCancellation && terminalState === 'cancelled') {
+                    if (runtimeEventCircuit) {
+                        if (!terminalOptions?.explicitCancellation && !projectionError) {
+                            try {
+                                await projectChunk(chunk, terminalState)
+                                return terminalState === 'completed' ? completionSaved : undefined
+                            } catch (error) {
+                                projectionError ??= error
+                            }
+                        }
+
+                        runtimeEventCircuit.degradeRun(recovery.runId)
+                        const envelope = terminalOptions?.explicitCancellation
+                            ? await projectRedisEvent(chunk, terminalState)
+                            : await projectRedisEvent(createProjectionFailureChunk(projectionError, options.context), 'failed')
+                        if (!options.writer.isClosed()) {
+                            options.writer.writeEnvelope(envelope as unknown as StreamEventEnvelope)
+                        }
+                        return false
+                    }
+
+                    if (terminalOptions?.explicitCancellation && terminalState === 'cancelled' && !runtimeEventCircuit) {
                         const recovery = options.context.streamRecovery!
                         const envelope = await options.getProjector().projectChunk({
                             chunk,
@@ -264,7 +413,6 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
                         }
                     }
 
-                    const recovery = options.context.streamRecovery!
                     const envelope = await options.getProjector().projectChunk({
                         chunk: createProjectionFailureChunk(terminalProjectionError, options.context),
                         ownerSessionHash: recovery.ownerSessionHash,
@@ -294,10 +442,18 @@ async function createNdjsonStreamResult(
     let closed = false
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null
     let writerRef: ChunkWriter | null = null
-    let projector: (Pick<StreamEventProjector, 'projectChunk'> & Partial<Pick<StreamEventProjector, 'projectChunks'>>) | undefined
+    let projector:
+        | (Pick<StreamEventProjector, 'projectChunk'> & Partial<Pick<StreamEventProjector, 'projectChunks' | 'projectRuntimeEvent'>>)
+        | undefined
     let coordinator:
         | (Pick<StreamExecutionCoordinator, 'startExecution'> & Partial<Pick<StreamExecutionCoordinator, 'getCancelRequestedAt'>>)
         | undefined
+    let runtimeEventCircuit:
+        | Pick<RuntimeEventCircuit, 'allocateSequence' | 'degradeRun' | 'getRunState' | 'registerRun' | 'removeRun'>
+        | undefined
+    let runtimeEventStore: Pick<RuntimeEventStore, 'appendEvent'> | undefined
+    let completedMessageStore: Pick<CompletedAssistantMessageStore, 'finalize'> | undefined
+    let streamRunService: Pick<StreamRunService, 'markReplayDegraded'> | undefined
     const getProjector = () => {
         projector ??= dependencies.streamEventProjector ?? new StreamEventProjector()
 
@@ -309,6 +465,23 @@ async function createNdjsonStreamResult(
 
         return coordinator
     }
+    const getRuntimeEventCircuit = () => {
+        runtimeEventCircuit ??= dependencies.runtimeEventCircuit ?? getSharedRuntimeEventCircuit()
+
+        return runtimeEventCircuit
+    }
+    const getRuntimeEventStore = () => {
+        runtimeEventStore ??= dependencies.runtimeEventStore ?? new RedisStreamEventStore()
+
+        return runtimeEventStore
+    }
+    const getStreamRunService = () => {
+        streamRunService ??= dependencies.streamRunService ?? new StreamRunService()
+
+        return streamRunService
+    }
+    const finishRedisRun: StreamRunService['finishRedisRun'] = input =>
+        dependencies.streamRunService?.finishRedisRun?.(input) ?? new StreamRunService().finishRedisRun(input)
 
     const responseStream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -370,7 +543,14 @@ async function createNdjsonStreamResult(
                 }
                 const writerOptions = createResumableWriteChunk({
                     context: runExecutionContext,
+                    deferCleanup: cleanup => deferredCleanups.push(cleanup),
+                    getCompletedMessageStore: () =>
+                        (completedMessageStore ??= dependencies.completedMessageStore ?? new CompletedAssistantMessageStore()),
                     getProjector,
+                    getRuntimeEventCircuit,
+                    getRuntimeEventStore,
+                    getStreamRunService,
+                    finishRedisRun,
                     writer,
                 })
                 projectionDrain = writerOptions.drain
@@ -453,26 +633,32 @@ async function createNdjsonStreamResult(
                             await projectionDrain?.()
                         }
                     } catch (finalizationError) {
-                        const envelope = await getProjector()
-                            .projectChunk({
-                                chunk: {
-                                    errorCode: 'RUNTIME_INVARIANT_FAILED',
-                                    message: 'Chat stream failed unexpectedly.',
-                                    retryable: false,
-                                    scope: 'runtime',
-                                    stage: 'runtime',
-                                    type: 'error',
-                                },
-                                ownerSessionHash: runExecutionContext.streamRecovery!.ownerSessionHash,
-                                runId: runExecutionContext.streamRecovery!.runId,
-                                terminalState: 'failed',
-                            })
-                            .catch(() => {
-                                throw finalizationError
-                            })
+                        if (runExecutionContext.streamRecovery?.eventBackend === 'redis') {
+                            // Redis Run 已由自己的终态写入器处理，避免将事件补写到 PG。
+                            // eslint-disable-next-line no-console
+                            console.error('Redis chat terminal projection failed.')
+                        } else {
+                            const envelope = await getProjector()
+                                .projectChunk({
+                                    chunk: {
+                                        errorCode: 'RUNTIME_INVARIANT_FAILED',
+                                        message: 'Chat stream failed unexpectedly.',
+                                        retryable: false,
+                                        scope: 'runtime',
+                                        stage: 'runtime',
+                                        type: 'error',
+                                    },
+                                    ownerSessionHash: runExecutionContext.streamRecovery!.ownerSessionHash,
+                                    runId: runExecutionContext.streamRecovery!.runId,
+                                    terminalState: 'failed',
+                                })
+                                .catch(() => {
+                                    throw finalizationError
+                                })
 
-                        if (!writer.isClosed()) {
-                            writer.writeEnvelope(envelope as unknown as StreamEventEnvelope)
+                            if (!writer.isClosed()) {
+                                writer.writeEnvelope(envelope as unknown as StreamEventEnvelope)
+                            }
                         }
                     } finally {
                         for (const cleanup of deferredCleanups.reverse()) {
@@ -529,6 +715,29 @@ async function createNdjsonStreamResult(
                 }
 
                 try {
+                    if (context.streamRecovery?.eventBackend === 'redis') {
+                        const { ownerSessionHash, runId } = context.streamRecovery
+                        await finishRedisRun({
+                            failureCode: 'RUNTIME_INVARIANT_FAILED',
+                            ownerSessionHash,
+                            publicFailureMessage: 'Chat stream failed unexpectedly.',
+                            replayDegraded: true,
+                            runId,
+                            status: 'failed',
+                            terminalSequence: 1,
+                        }).catch(() => undefined)
+                        if (!isResponseClosed()) {
+                            const event = new StreamEventProjector().projectRuntimeEvent({
+                                chunk: terminalErrorChunk,
+                                runId,
+                                sequence: 1,
+                                terminalState: 'failed',
+                            })
+                            writer.writeEnvelope(event as unknown as StreamEventEnvelope)
+                        }
+                        closeStream()
+                        return
+                    }
                     const envelope = await getProjector().projectChunk({
                         chunk: terminalErrorChunk,
                         ownerSessionHash: context.streamRecovery!.ownerSessionHash,
@@ -596,6 +805,7 @@ async function createChatStreamResult(
         context.resolvedModelSelection.routeType === 'chat' && commandName !== 'tasklist' && commandName !== 'delivery-chain'
             ? {
                   ...context,
+                  validatedConversationId: context.validatedConversationId ?? request.conversationId,
                   preFinalizationDeadlineAtMs: Date.now() + GENERAL_REACT_PRE_FINALIZATION_DEADLINE_MS,
               }
             : context

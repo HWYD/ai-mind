@@ -47,6 +47,7 @@
             "cache": false,
             "dependsOn": ["^build"],
             "persistent": true,
+            "passThroughEnv": ["REDIS_URL"],
             "env": ["AI_MIND_*", "DATABASE_URL", "NEXT_PUBLIC_*", "PROJECT_ASSISTANT_SERVICE_*"]
         },
         "@ai-mind/database#build": {
@@ -77,6 +78,7 @@
             "dependsOn": ["^build"],
             "cache": false,
             "outputs": [],
+            "passThroughEnv": ["REDIS_URL"],
             "env": ["AI_MIND_*", "DATABASE_URL", "PROJECT_ASSISTANT_SERVICE_*"]
         }
     }
