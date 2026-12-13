@@ -55,6 +55,18 @@ beforeEach(() => {
 })
 
 describe('image message parts', () => {
+    it('does not read a cached Blob or fetch content before delivery is enabled', async () => {
+        const fetchMock = vi.fn<typeof fetch>()
+        vi.stubGlobal('fetch', fetchMock)
+        render(<ImageResultPart enabled={false} part={createResult()} />)
+
+        await Promise.resolve()
+
+        expect(localImageCacheMocks.readLocalImageResultCache).not.toHaveBeenCalled()
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(screen.queryByRole('link', { name: /下载/ })).toBeNull()
+    })
+
     it('renders only the public image generation summary', () => {
         render(<ImageBriefPart part={createBrief()} />)
 

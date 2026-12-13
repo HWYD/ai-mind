@@ -9,10 +9,10 @@ import type { ImagePlanningModel } from './graph/nodes/planning-model'
 import { runImageGenerationGraph } from './graph/run-image-generation-graph'
 import { ImageGenerationRunRepository } from './image-generation-run-repository'
 import {
+    createImageResultReadyChunk,
     createImageWorkflowProgressRuntime,
     type ImageWorkflowProgressRuntime,
     writeImageBrief,
-    writeImageResultReady,
     writeImageWorkflowEnd,
     writeImageWorkflowStart,
     writeImageWorkflowStep,
@@ -172,14 +172,16 @@ export class ImageGenerationRunCoordinator {
                 title: '正在准备预览',
                 status: 'running',
             })
-            writeImageResultReady(writeChunk, {
-                expiresAt: published.providerResultExpiresAt,
-                height: published.providerResultHeight ?? undefined,
-                mimeType: normalizeMimeType(published.providerResultMimeType),
-                runId,
-                suggestedFileName: `ai-mind-image-${runId}.png`,
-                width: published.providerResultWidth ?? undefined,
-            })
+            writeChunk(
+                createImageResultReadyChunk({
+                    expiresAt: published.providerResultExpiresAt,
+                    height: published.providerResultHeight ?? undefined,
+                    mimeType: normalizeMimeType(published.providerResultMimeType),
+                    runId,
+                    suggestedFileName: `ai-mind-image-${runId}.png`,
+                    width: published.providerResultWidth ?? undefined,
+                })
+            )
             writeImageWorkflowStep(writeChunk, workflowProgress, {
                 stepId: 'result',
                 title: '正在准备预览',

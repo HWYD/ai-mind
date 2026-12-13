@@ -152,7 +152,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
 
     it('replays retained events after cursor as resumable NDJSON', async () => {
         const response = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
         const body = await readNextTextChunk(response)
 
@@ -188,7 +188,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         expect(streamRunMocks.validateCursorMock).toHaveBeenLastCalledWith(expect.objectContaining({ after: 2 }))
 
         const response = await GET(createGetRequest('http://localhost:3000/api/chat/runs/run_1/stream?after=1', { 'Last-Event-ID': '2' }), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
         const body = await response.json()
 
@@ -209,7 +209,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         )
 
         const forbidden = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
         const forbiddenBody = await forbidden.json()
 
@@ -229,7 +229,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             new streamRunMocks.MockStreamRunServiceError('STREAM_RUN_NOT_FOUND', 'missing')
         )
         const missing = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         expect(missing.status).toBe(404)
@@ -266,7 +266,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             .mockResolvedValueOnce({ status: 'available', events: [nextEvent], payloadBytes: 100 })
             .mockResolvedValueOnce({ status: 'unavailable' })
 
-        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+        const response = await GET(createGetRequest(), { params: Promise.resolve({ runId: 'run_1' }) })
         expect(response.status).toBe(200)
         expect(streamEventMocks.replayEventsMock).not.toHaveBeenCalled()
         expect(redisReplayMock).toHaveBeenCalledWith({ after: 1, runId: 'run_1' })
@@ -309,7 +309,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             terminalSequence: 3,
         })
 
-        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+        const response = await GET(createGetRequest(), { params: Promise.resolve({ runId: 'run_1' }) })
 
         expect(response.status).toBe(410)
         await expect(response.json()).resolves.toMatchObject({ code: 'CURSOR_EXPIRED', finalState })
@@ -327,7 +327,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         isExecutionActiveMock.mockReturnValue(false)
         redisReplayMock.mockResolvedValue({ status: 'available', events: [], payloadBytes: 0 })
 
-        const response = await GET(createGetRequest(), { params: { runId: 'run_1' } })
+        const response = await GET(createGetRequest(), { params: Promise.resolve({ runId: 'run_1' }) })
 
         expect(response.status).toBe(503)
         await expect(response.json()).resolves.toMatchObject({
@@ -343,7 +343,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             new streamRunMocks.MockStreamRunServiceError('CURSOR_AHEAD', 'Cursor is ahead.')
         )
         const ahead = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         expect(ahead.status).toBe(409)
@@ -364,7 +364,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             new streamEventMocks.MockStreamEventStoreError('CURSOR_EXPIRED', 'Cursor is expired.')
         )
         const expired = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         expect(expired.status).toBe(410)
@@ -411,7 +411,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         })
 
         const response = await GET(createGetRequest('http://localhost:3000/api/chat/runs/run_1/stream?after=2'), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         await expect(response.text()).resolves.toBe(
@@ -453,7 +453,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
             })
 
         const response = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
         const reader = response.body?.getReader()
         const liveRead = reader?.read()
@@ -488,7 +488,7 @@ describe('GET /api/chat/runs/[runId]/stream', () => {
         })
 
         const response = await GET(createGetRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
         const reader = response.body?.getReader()
         const heartbeatRead = reader?.read()

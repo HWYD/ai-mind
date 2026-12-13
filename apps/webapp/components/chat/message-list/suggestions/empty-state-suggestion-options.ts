@@ -226,15 +226,15 @@ export interface FeaturedQuestion {
 export const featuredQuestions: FeaturedQuestion[] = [
     {
         icon: Search,
-        text: '搜索「AI Agent 的 Tool Calling 与 MCP 区别」并总结最新的几篇资料',
+        text: '调研 AI Agent 中 Tool Calling 与 MCP 的区别，结合最新资料整理技术对比、适用场景和选型建议。',
     },
     {
         icon: MapPin,
-        text: '帮我搜下广州体育西路附近有哪些必吃的茶餐厅，给出探店攻略',
+        text: '帮我找广州体育西路附近值得去的茶餐厅，比较招牌菜、人均消费和推荐理由。',
     },
     {
         icon: Car,
-        text: '帮我搜索整理一份北京旅游攻略，再查从广州开车到北京大概需要多久',
+        text: '帮我规划一份北京三日游攻略，查询从广州自驾到北京的大概时间，并生成一张北京旅行主题封面图。',
     },
 ]
 

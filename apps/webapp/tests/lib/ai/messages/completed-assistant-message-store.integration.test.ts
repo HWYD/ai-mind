@@ -53,6 +53,33 @@ async function expectConflict(promise: Promise<unknown>) {
 }
 
 describeWithDatabase('CompletedAssistantMessageStore PostgreSQL integration', () => {
+    it('restores the public image reference with text after the completed parent transaction', async () => {
+        const run = await createRun()
+        const parts = [
+            { id: 'text-1', type: 'text', text: '图片已生成。', format: 'markdown' },
+            {
+                id: `image-result-${run.id}`,
+                type: 'image-result',
+                runId: run.id,
+                contentPath: `/api/chat/runs/${run.id}/image`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                suggestedFileName: `ai-mind-image-${run.id}.png`,
+                temporary: true,
+            },
+        ]
+        const candidate = candidateFor(run.id, run.ownerSessionHash, { parts })
+        const persisted = await store!.finalize(candidate)
+        createdMessageIds.push(persisted.id)
+        const service = new StreamRunService()
+        const finalState = await service.getSafeFinalState({ runId: run.id, ownerSessionHash: run.ownerSessionHash })
+
+        expect(finalState.status).toBe('completed')
+        expect(finalState.finalState?.message.parts).toEqual(parts)
+        await expect(service.getSafeFinalState({ ownerSessionHash: 'f'.repeat(64), runId: run.id })).rejects.toMatchObject({
+            code: 'STREAM_RUN_FORBIDDEN',
+        })
+    })
+
     afterEach(async () => {
         for (const id of createdMessageIds.splice(0)) {
             await prisma!.completedAssistantMessage.deleteMany({ where: { id } })

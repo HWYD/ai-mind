@@ -1,6 +1,8 @@
 import type { RedisClientOptions } from 'redis'
 import { describe, expect, it, vi } from 'vitest'
 
+import { getRateLimitConfig } from '@/lib/ai/rate-limit/rate-limit-config'
+import { RedisRateLimitStore } from '@/lib/ai/rate-limit/redis-rate-limit-store'
 import { createRedisRuntimeClient, REDIS_RUNTIME_COMMAND_TIMEOUT_MS, REDIS_RUNTIME_CONNECT_TIMEOUT_MS } from '@/lib/redis/redis-client'
 
 type RuntimeClientListener = (error?: Error) => void
@@ -41,6 +43,54 @@ function createFakeRedisClient(input: { info?: string; ping?: string } = {}): Fa
 }
 
 describe('Redis runtime client lifecycle', () => {
+    it('admits a new quota request after an initial outage without replaying the failed request', async () => {
+        const failed = createFakeRedisClient()
+        failed.connect.mockRejectedValue(new Error('Connection refused'))
+        const restored = { ...createFakeRedisClient(), eval: vi.fn(async () => ['admitted']) }
+        const createClient = vi.fn().mockReturnValueOnce(failed).mockReturnValueOnce(restored)
+        const runtime = createRedisRuntimeClient({
+            createClient: createClient as never,
+            env: { REDIS_URL: 'redis://127.0.0.1:6380' },
+        })
+        const store = new RedisRateLimitStore(getRateLimitConfig({}), runtime)
+        const input = { admissionId: 'request-one', ip: 'test-ip', routeType: 'image', sessionId: 'test-session' }
+
+        expect(await store.checkAndIncrement(input)).toEqual({ allowed: false, status: 'unavailable' })
+        expect(createClient).toHaveBeenCalledTimes(1)
+        expect(restored.eval).not.toHaveBeenCalled()
+        expect(await store.checkAndIncrement({ ...input, admissionId: 'request-two' })).toMatchObject({ status: 'admitted' })
+        expect(createClient).toHaveBeenCalledTimes(2)
+        expect(restored.eval).toHaveBeenCalledTimes(1)
+        expect(runtime.getStatus()).toEqual({ state: 'ready' })
+        runtime.close()
+    })
+
+    it('does not retry an unknown quota debit and recovers only for a subsequent new request', async () => {
+        const failed = {
+            ...createFakeRedisClient(),
+            eval: vi.fn(async () => {
+                throw new Error('Response lost')
+            }),
+        }
+        const restored = { ...createFakeRedisClient(), eval: vi.fn(async () => ['admitted']) }
+        const createClient = vi.fn().mockReturnValueOnce(failed).mockReturnValueOnce(restored)
+        const runtime = createRedisRuntimeClient({
+            createClient: createClient as never,
+            env: { REDIS_URL: 'redis://127.0.0.1:6380' },
+        })
+        const store = new RedisRateLimitStore(getRateLimitConfig({}), runtime)
+        const input = { admissionId: 'request-one', ip: 'test-ip', routeType: 'image', sessionId: 'test-session' }
+
+        expect(await store.checkAndIncrement(input)).toEqual({ allowed: false, status: 'unavailable' })
+        expect(failed.eval).toHaveBeenCalledTimes(1)
+        expect(createClient).toHaveBeenCalledTimes(1)
+        expect(restored.eval).not.toHaveBeenCalled()
+        expect(await store.checkAndIncrement({ ...input, admissionId: 'request-two' })).toMatchObject({ status: 'admitted' })
+        expect(failed.eval).toHaveBeenCalledTimes(1)
+        expect(restored.eval).toHaveBeenCalledTimes(1)
+        runtime.close()
+    })
+
     it('keeps missing or malformed Redis configuration observable without exposing credentials', () => {
         const missing = createRedisRuntimeClient({ env: {} })
         const malformed = createRedisRuntimeClient({ env: { REDIS_URL: 'http://app:secret@redis.invalid' } })

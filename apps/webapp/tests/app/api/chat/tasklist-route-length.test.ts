@@ -29,7 +29,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
         tasklistDailyLimitPerIp: 1,
         tasklistDailyLimitPerSession: 1,
     }),
-    MemoryRateLimitStore: class MemoryRateLimitStoreMock {
+    RedisRateLimitStore: class RedisRateLimitStoreMock {
         checkAndIncrement = rateLimitCheckAndIncrementMock
     },
     resolveClientIp: () => '127.0.0.1',

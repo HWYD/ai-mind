@@ -4,6 +4,7 @@ import { type ToolCall, ToolMessage } from '@langchain/core/messages'
 import { createId } from '@/lib/ai/create-id'
 import { isAbortError } from '@/lib/ai/error-utils'
 import { MCPHostError } from '@/lib/ai/mcp/protocol/errors'
+import { imageResultReadyChunkSchema } from '@/lib/ai/stream-chunk-schema'
 import { type ToolExecutionPolicy, toolExecutionProfiles, type ToolRuntimeScope, toolSupportsRuntimeScope } from '@/lib/ai/tools'
 
 import { throwIfAborted, writeStreamErrorChunk } from '../stream-errors'
@@ -29,6 +30,7 @@ export interface NormalizedToolExecutionError {
     retryAfterMs?: number
     retryLimit?: 1 | 2
     retryable: boolean
+    code?: string
 }
 
 interface ToolRetryPermitPool {
@@ -113,6 +115,15 @@ export function normalizeToolExecutionError(error: unknown): NormalizedToolExecu
     const message = error instanceof Error && error.message ? error.message : '工具执行失败。'
     const retryAfterMs = normalizeRetryAfterMs(errorRecord.retryAfterMs)
     const retryLimit = normalizeRetryLimit(errorRecord.retryLimit)
+
+    if (code.startsWith('IMAGE_')) {
+        return {
+            category: code === 'IMAGE_QUOTA_EXCEEDED' || code === 'IMAGE_PROVIDER_BUSY' ? 'rate-limit' : 'unknown',
+            code,
+            message: '生图请求未完成。',
+            retryable: false,
+        }
+    }
 
     if (error instanceof MCPHostError && error.retryable === false) {
         return { category: 'unknown', message, retryable: false }
@@ -328,6 +339,29 @@ export async function writeToolValidationErrors(toolErrors: ToolValidationError[
 }
 
 function getSafeFailureMessage(error: NormalizedToolExecutionError, policy: ToolExecutionPolicy) {
+    if (policy.kind === 'standard-tool' && policy.profile === 'artifact-generation') {
+        switch (error.code) {
+            case 'IMAGE_QUOTA_EXCEEDED':
+                return '今日生图次数已达到上限。'
+            case 'IMAGE_QUOTA_UNAVAILABLE':
+                return '生图配额服务暂不可用，请稍后重试。'
+            case 'IMAGE_GENERATION_ALREADY_ACTIVE':
+                return '当前会话已有生图任务，请等待或停止原任务。'
+            case 'IMAGE_GENERATION_NOT_ADMITTED':
+                return '本次生图任务未受理。'
+            case 'IMAGE_PROVIDER_AUTH_FAILED':
+            case 'IMAGE_PROVIDER_UNAVAILABLE':
+                return '生图服务暂不可用。'
+            case 'IMAGE_PROVIDER_BUSY':
+                return '生图服务繁忙，请稍后新建任务。'
+            case 'IMAGE_PROVIDER_CONTENT_REJECTED':
+                return '生图请求被服务拒绝。'
+            case 'IMAGE_PROVIDER_INVALID_RESULT':
+                return '生图服务返回的结果无效。'
+            case 'IMAGE_GENERATION_AMBIGUOUS':
+                return '本次生图未能确认成功，请稍后新建任务。'
+        }
+    }
     if (policy.kind === 'standard-tool' && policy.profile === 'local-deterministic') {
         return error.message
     }
@@ -370,7 +404,8 @@ async function invokeStandardToolAttempt(
     toolDefinition: NonNullable<ReturnType<ToolDefinitionMap['get']>>,
     toolCall: ToolCall,
     parentSignal: AbortSignal | undefined,
-    timeoutMs: number
+    timeoutMs: number,
+    context: ChatExecutionContext
 ) {
     const attemptController = new AbortController()
     let timeout: ReturnType<typeof setTimeout> | undefined
@@ -403,7 +438,13 @@ async function invokeStandardToolAttempt(
                     name: toolCall.name,
                     type: 'tool_call',
                 },
-                { signal: attemptController.signal }
+                {
+                    signal: attemptController.signal,
+                    ...(toolDefinition.executionPolicy.kind === 'standard-tool' &&
+                    toolDefinition.executionPolicy.profile === 'artifact-generation'
+                        ? { configurable: { imageGeneration: context.imageGeneration } }
+                        : {}),
+                }
             ),
             terminationPromise,
         ])
@@ -542,12 +583,17 @@ export async function executeToolCall(
                 }
 
                 attemptCount += 1
-                result = await invokeStandardToolAttempt(toolDefinition, toolCall, context.signal, timeoutMs)
+                result = await invokeStandardToolAttempt(toolDefinition, toolCall, context.signal, timeoutMs, context)
             }
 
             const resultPayload = extractToolResultPayload(result)
             const output = formatToolExecutionOutput(toolDefinition, resultPayload)
             const publicOutput = formatToolPublicOutput(toolDefinition, resultPayload, output)
+            if (toolCall.name === 'generate_image' && ToolMessage.isInstance(result)) {
+                // 只有已赢得 attempt 竞速的结果才能进入公开流和完成回答。
+                throwIfAborted(context.signal)
+                await writeChunk(imageResultReadyChunkSchema.parse(result.artifact))
+            }
             const toolMessage = new ToolMessage({
                 content: output,
                 tool_call_id: toolCall.id!,

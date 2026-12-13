@@ -424,7 +424,7 @@ async function createRedisReplayResponse(input: { after: number; run: StreamRunR
     return new Response(body, { headers: createStreamHeaders(setCookie) })
 }
 
-export async function GET(request: NextRequest, context: { params: { runId: string } | Promise<{ runId: string }> }) {
+export async function GET(request: NextRequest, context: { params: Promise<{ runId: string }> }) {
     let ownerSessionHash: string | undefined
     let runIdForFinalState: string | undefined
 

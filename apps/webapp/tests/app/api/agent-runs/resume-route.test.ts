@@ -147,7 +147,7 @@ describe('POST /api/agent-runs/[runId]/resume stream recovery', () => {
 
     it('continues HITL resume through the same StreamRun identity', async () => {
         const response = await POST(createResumeRequest(), {
-            params: { runId: 'run_tasklist' },
+            params: Promise.resolve({ runId: 'run_tasklist' }),
         })
 
         expect(response.headers.get('X-Run-Id')).toBe('run_tasklist')
@@ -195,7 +195,7 @@ describe('POST /api/agent-runs/[runId]/resume stream recovery', () => {
         )
 
         const response = await POST(createResumeRequest(), {
-            params: { runId: 'run_tasklist' },
+            params: Promise.resolve({ runId: 'run_tasklist' }),
         })
 
         expect(response.status).toBe(409)

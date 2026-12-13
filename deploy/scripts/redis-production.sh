@@ -35,7 +35,7 @@ prepare)
     trap 'rm -f "$acl"' EXIT
     cat > "$acl" <<EOF
 user default off
-user ai-mind-webapp on -@all #${app_hash} ~runtime-event:v1:* +hello +ping +info +xadd +xrange +xrevrange +pexpireat +unlink +multi +exec +discard
+user ai-mind-webapp on -@all #${app_hash} ~runtime-event:v1:* ~rate-limit:v1:* +hello +ping +info +xadd +xrange +xrevrange +pexpireat +unlink +multi +exec +discard +eval +type +get +mset +time
 user ai-mind-health on -@all #${health_hash} +ping
 EOF
     chmod 644 "$acl"
@@ -79,7 +79,32 @@ try {
     const [id, expires] = await client.multi().xAdd(key, '1-0', { probe: '1' }).pExpireAt(key, Date.now() + 30000).exec()
     if (id !== '1-0' || !expires || (await client.xRange(key, '-', '+')).length !== 1) throw Error()
     await client.unlink(key)
-    for (const args of [['XRANGE', 'outside:probe', '-', '+'], ['CONFIG', 'GET', 'port']]) {
+    const quotaPrefix = 'rate-limit:v1:probe:' + randomUUID()
+    const quotaKeys = [quotaPrefix + ':ip', quotaPrefix + ':session', quotaPrefix + ':admission']
+    const quotaScript = `
+        for _, key in ipairs(KEYS) do
+            local kind = redis.call('TYPE', key).ok
+            if kind ~= 'none' then return 0 end
+        end
+        local time = redis.call('TIME')
+        if tonumber(time[1]) * 1000 >= tonumber(ARGV[1]) then return 0 end
+        if redis.call('GET', KEYS[1]) then return 0 end
+        redis.call('MSET', KEYS[1], '1', KEYS[2], '1', KEYS[3], 'charged:' .. ARGV[2])
+        for _, key in ipairs(KEYS) do redis.call('PEXPIREAT', key, ARGV[1]) end
+        return 1
+    `
+    try {
+        const admitted = await client.eval(quotaScript, { keys: quotaKeys, arguments: [String(Date.now() + 30000), randomUUID()] })
+        if (admitted !== 1 || await client.get(quotaKeys[0]) !== '1' || await client.get(quotaKeys[1]) !== '1') throw Error()
+    } finally {
+        await client.unlink(quotaKeys)
+    }
+    for (const args of [
+        ['XRANGE', 'outside:probe', '-', '+'],
+        ['GET', 'outside:probe'],
+        ['EVAL', "return redis.call('GET', KEYS[1])", '1', 'outside:probe'],
+        ['CONFIG', 'GET', 'port'],
+    ]) {
         try { await client.sendCommand(args); throw Error() }
         catch (error) { if (!error.message.startsWith('NOPERM')) throw error }
     }

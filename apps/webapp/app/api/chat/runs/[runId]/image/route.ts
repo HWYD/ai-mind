@@ -17,7 +17,7 @@ function getImageContentService(): TemporaryImageContentService {
     return imageContentService
 }
 
-export async function GET(request: NextRequest, context: { params: { runId: string } | Promise<{ runId: string }> }) {
+export async function GET(request: NextRequest, context: { params: Promise<{ runId: string }> }) {
     const { runId } = await context.params
 
     if (!runIdPattern.test(runId)) {

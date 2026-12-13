@@ -10,12 +10,14 @@ import { z } from 'zod'
 
 import { callAmapMcpTool } from '@/lib/ai/mcp/adapters/amap-mcp-tool-adapter'
 import { createGeneralReActRunContext, type GeneralReActRunContext } from '@/lib/ai/runtime/general-react-agent/agent-context'
+import { generalReActObserver } from '@/lib/ai/runtime/general-react-agent/general-react-agent-observer'
 import {
     GeneralReActAgentRunError,
     GeneralReActAgentRunner,
     type GeneralReActRunnerInput,
 } from '@/lib/ai/runtime/general-react-agent/general-react-agent-runner'
 import { RetryPermitPool } from '@/lib/ai/runtime/general-react-agent/retry-permit-pool'
+import { createImageResultReadyChunk } from '@/lib/ai/runtime/image-generation-agent/stream/image-generation-output'
 import { amapGeocodeToolDefinition, amapReverseGeocodeToolDefinition } from '@/lib/ai/tools/amap/amap-geocode-tools'
 import { amapPoiDetailToolDefinition, amapPoiSearchToolDefinition } from '@/lib/ai/tools/amap/amap-poi-tools'
 import {
@@ -24,6 +26,7 @@ import {
     amapRouteTransitToolDefinition,
     amapRouteWalkingToolDefinition,
 } from '@/lib/ai/tools/amap/amap-route-tools'
+import { generateImageToolDefinition } from '@/lib/ai/tools/generate-image-tool'
 import type { ChatToolDefinition } from '@/lib/ai/tools/registry'
 
 vi.mock('@/lib/ai/mcp/adapters/amap-mcp-tool-adapter', () => ({
@@ -220,6 +223,94 @@ function chunksOfType<T extends string>(chunks: unknown[], type: T) {
 }
 
 describe('general-react-agent runner', () => {
+    it('keeps observation budget for later tools after two parallel Web batches below the limit', async () => {
+        const search = vi.fn(async () => '搜'.repeat(3_500))
+        const read = vi.fn(async () => '读'.repeat(12_000))
+        const query = (id: string, name: 'web-search' | 'read-url') => ({ id, name, args: { value: id } })
+        const loopModel = new ScriptedModel([
+            () => new AIMessage({ content: '', tool_calls: [query('search-1', 'web-search'), query('search-2', 'web-search')] }),
+            () => new AIMessage({ content: '', tool_calls: [query('read-1', 'read-url'), query('search-3', 'web-search')] }),
+            () => new AIMessage({ content: '', tool_calls: [query('search-4', 'web-search'), query('read-2', 'read-url')] }),
+            () => new AIMessage('资料已经核对。'),
+        ])
+        const harness = createHarness({
+            loopModel,
+            toolDefinitionMap: new Map([
+                ['web-search', createToolDefinition({ execute: search, name: 'web-search' })],
+                ['read-url', createToolDefinition({ execute: read, name: 'read-url' })],
+            ]),
+        })
+
+        const before = generalReActObserver.snapshot()
+        const result = await runHarness(harness, {
+            context: harness.context,
+            messages: [new HumanMessage('比较 Tool Calling 和 MCP。')],
+            runId: 'web-budget-run',
+            threadId: 'web-budget-thread',
+        })
+
+        expect(result.stopReason).toBe('natural_completion')
+        expect(search).toHaveBeenCalledTimes(4)
+        expect(read).toHaveBeenCalledTimes(2)
+        expect(result.toolCallCount).toBe(6)
+        expect(result.modelCallCount).toBe(4)
+        const after = generalReActObserver.snapshot()
+        expect(after.observationChars - before.observationChars).toBe(38_000)
+        expect(after.logicalToolCalls - before.logicalToolCalls).toBe(6)
+        expect(after.toolBearingRounds - before.toolBearingRounds).toBe(3)
+    })
+
+    it('搜索后生图仍可继续调用其他工具并自然收口', async () => {
+        const search = vi.fn(async () => '咖啡海报参考资料')
+        const calculate = vi.fn(async () => '4')
+        const generate = vi.fn(async () => ({
+            imageResult: createImageResultReadyChunk({
+                runId: 'image-parent-run',
+                expiresAt: new Date(Date.now() + 30_000),
+                suggestedFileName: 'image.png',
+            }),
+            observation: { status: 'generated' as const, runId: 'image-parent-run' },
+        }))
+        const loopModel = new ScriptedModel([
+            () => new AIMessage({ content: '', tool_calls: [{ id: 'search', name: 'web-search', args: { value: '咖啡海报' } }] }),
+            () =>
+                new AIMessage({
+                    content: '',
+                    tool_calls: [{ id: 'image', name: 'generate_image', args: { prompt: '一张咖啡海报', aspectRatio: 'portrait' } }],
+                }),
+            () => new AIMessage({ content: '', tool_calls: [{ id: 'calculate', name: 'calculator', args: { value: '2+2' } }] }),
+            () => new AIMessage('咖啡海报已生成，计算结果为4。'),
+        ])
+        const harness = createHarness({
+            loopModel,
+            executionContext: {
+                resolvedModelSelection: {} as never,
+                imageGeneration: { currentUserText: '先搜索咖啡海报资料，再生成一张咖啡海报，最后计算2+2', generate },
+            },
+            toolDefinitionMap: new Map([
+                ['web-search', createToolDefinition({ execute: search, name: 'web-search' })],
+                ['generate_image', generateImageToolDefinition],
+                ['calculator', createToolDefinition({ execute: calculate, name: 'calculator' })],
+            ]),
+        })
+        const result = await runHarness(harness, {
+            context: harness.context,
+            messages: [new HumanMessage('先搜索咖啡海报资料，再生成一张咖啡海报，最后计算2+2')],
+            runId: 'image-parent-run',
+            threadId: 'image-thread',
+        })
+        expect(generate).toHaveBeenCalledTimes(1)
+        expect(search).toHaveBeenCalledTimes(1)
+        expect(calculate).toHaveBeenCalledTimes(1)
+        expect(chunksOfType(harness.chunks, 'image-result-ready')).toHaveLength(1)
+        expect(chunksOfType(harness.chunks, 'tool-end').map(chunk => chunk.toolName)).toEqual([
+            'web-search',
+            'generate_image',
+            'calculator',
+        ])
+        expect(result.finalizationMode).toBe('normal')
+    })
+
     it('纯正文只经过一次 loop，直接输出 normal final Agent text', async () => {
         const harness = createHarness({ loopModel: new ScriptedModel([() => new AIMessage('单次 loop 最终回答')]) })
 

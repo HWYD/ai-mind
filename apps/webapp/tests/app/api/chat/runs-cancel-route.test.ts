@@ -95,7 +95,7 @@ describe('POST /api/chat/runs/[runId]/cancel', () => {
 
     it('records explicit cancel intent and returns the pending public status', async () => {
         const response = await POST(createCancelRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         await expect(response.json()).resolves.toEqual({
@@ -133,7 +133,7 @@ describe('POST /api/chat/runs/[runId]/cancel', () => {
         )
 
         const forbidden = await POST(createCancelRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         expect(forbidden.status).toBe(403)
@@ -152,7 +152,7 @@ describe('POST /api/chat/runs/[runId]/cancel', () => {
         )
 
         const missing = await POST(createCancelRequest(), {
-            params: { runId: 'run_1' },
+            params: Promise.resolve({ runId: 'run_1' }),
         })
 
         expect(missing.status).toBe(404)

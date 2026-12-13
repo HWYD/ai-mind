@@ -10,8 +10,9 @@ import { isAbortError, isInvalidSkillError } from '@/lib/ai/error-utils'
 import { ModelSelectionError, resolveModelSelection } from '@/lib/ai/model-provider/catalog/resolve-model-selection'
 import { resolveRouteType } from '@/lib/ai/model-provider/resolve-route-type'
 import { InputLengthExceededError, validateInputLength } from '@/lib/ai/model-provider/validate-input-length'
-import { getRateLimitConfig, MemoryRateLimitStore, resolveClientIp, resolveSessionId } from '@/lib/ai/rate-limit'
+import { getRateLimitConfig, type RateLimitReceipt, RedisRateLimitStore, resolveClientIp, resolveSessionId } from '@/lib/ai/rate-limit'
 import { conversationRegistryService } from '@/lib/ai/runtime/chat-memory'
+import { ImageGenerationAdmission, ImageGenerationAdmissionError } from '@/lib/ai/runtime/image-generation-agent/image-generation-admission'
 import {
     ImageGenerationRunRepository,
     ImageGenerationRunRepositoryError,
@@ -30,7 +31,7 @@ let streamRunService: StreamRunService | undefined
 let streamEventProjector: StreamEventProjector | undefined
 
 const rateLimitConfig = getRateLimitConfig()
-const rateLimitStore = new MemoryRateLimitStore(rateLimitConfig)
+const rateLimitStore = new RedisRateLimitStore(rateLimitConfig)
 const streamProtocolHeader = 'ai-mind-resumable-v1'
 const imageGenerationLeaseMs = 5 * 60 * 1000
 
@@ -79,7 +80,9 @@ function createResumableDiagnostics(input: Parameters<typeof createSafeStreamDia
     return { diagnostics: createSafeStreamDiagnostics(input) }
 }
 
-function resolveStreamRunKind(routeType: ReturnType<typeof resolveRouteType>) {
+function resolveStreamRunKind(
+    routeType: ReturnType<typeof resolveRouteType>
+): 'image_generation' | 'delivery_chain' | 'tasklist_agent' | 'chat' {
     if (routeType === 'image') {
         return 'image_generation'
     }
@@ -205,43 +208,64 @@ export async function POST(request: NextRequest) {
         }
 
         const streamService = getStreamRunService()
-        const hasReusableRequest =
+        let hasReusableRequest =
             typeof streamService.hasReusableRequest === 'function' &&
             (await streamService.hasReusableRequest({
                 idempotencyKey,
                 ownerSessionHash,
             }))
 
-        if (!hasReusableRequest) {
-            const rateLimitResult = rateLimitStore.checkAndIncrement({
+        let quotaReceipt: RateLimitReceipt | undefined
+        if (!hasReusableRequest && routeType !== 'image') {
+            const rateLimitResult = await rateLimitStore.checkAndIncrement({
+                admissionId: JSON.stringify([ownerSessionHash, idempotencyKey]),
                 ip: clientIp,
                 routeType,
                 sessionId,
             })
 
             if (!rateLimitResult.allowed) {
-                return Response.json(
-                    {
-                        error: buildRateLimitedErrorMessage(routeType, rateLimitResult.limitKey, rateLimitResult.limitValue),
-                        code: 'MODEL_PROVIDER_RATE_LIMITED',
-                        limitKey: rateLimitResult.limitKey,
-                    },
-                    { status: 429 }
-                )
+                if (rateLimitResult.status === 'denied') {
+                    return Response.json(
+                        {
+                            error: buildRateLimitedErrorMessage(routeType, rateLimitResult.limitKey, rateLimitResult.limitValue),
+                            code: 'MODEL_PROVIDER_RATE_LIMITED',
+                            limitKey: rateLimitResult.limitKey,
+                        },
+                        { status: 429 }
+                    )
+                }
+                // 并发重复请求只可读取已经存在的 Run，不接管原扣减者的执行权。
+                hasReusableRequest =
+                    rateLimitResult.status === 'duplicate' && (await streamService.hasReusableRequest({ idempotencyKey, ownerSessionHash }))
+                if (!hasReusableRequest) {
+                    return Response.json({ code: 'RATE_LIMIT_UNAVAILABLE', error: '请求配额暂时无法确认，请稍后重试。' }, { status: 503 })
+                }
+            } else if (rateLimitResult.status === 'admitted') {
+                quotaReceipt = rateLimitResult.receipt
             }
         }
 
-        const streamRunResult = await streamService.createOrReuseRun({
+        const runInput = {
             idempotencyKey,
             kind: resolveStreamRunKind(routeType),
             ownerSessionHash,
             request: normalizedPayload,
+        }
+        // duplicate 配额只能读取既有请求，不能因过期/删除竞争创建新 Run。
+        const streamRunResult = await (
+            hasReusableRequest ? streamService.replayExistingRequest(runInput) : streamService.createOrReuseRun(runInput)
+        ).catch(async error => {
+            // 仅明确拒绝、没有受理任务的路径退还。连接失败等未知提交结果保留扣减。
+            if (quotaReceipt && error instanceof StreamRunServiceError) await rateLimitStore.rollback(quotaReceipt)
+            throw error
         })
+        if (!streamRunResult) {
+            return Response.json({ code: 'RATE_LIMIT_UNAVAILABLE', error: '原请求暂不可恢复，请稍后重试。' }, { status: 503 })
+        }
 
         if (streamRunResult.type === 'replay') {
-            if (!hasReusableRequest) {
-                rateLimitStore.rollback?.({ ip: clientIp, routeType, sessionId })
-            }
+            if (quotaReceipt) await rateLimitStore.rollback(quotaReceipt)
             return Response.json(streamRunResult.descriptor, {
                 headers: {
                     'X-AI-Mind-Conversation-Id': validatedConversationId,
@@ -253,19 +277,28 @@ export async function POST(request: NextRequest) {
 
         if (imageCommand.kind === 'accepted') {
             try {
-                await new ImageGenerationRunRepository().createActiveRun({
+                await new ImageGenerationAdmission(new ImageGenerationRunRepository(), rateLimitStore).admit({
                     activeLeaseExpiresAt: new Date(Date.now() + imageGenerationLeaseMs),
                     assistantMessageId: `image-assistant-${streamRunResult.run.id}`,
                     conversationId: validatedConversationId,
                     ownerSessionHash,
+                    ip: clientIp,
+                    sessionId,
+                    signal: request.signal,
                     streamRunId: streamRunResult.run.id,
                 })
             } catch (error) {
-                if (error instanceof ImageGenerationRunRepositoryError && error.code === 'IMAGE_GENERATION_ALREADY_ACTIVE') {
-                    rateLimitStore.rollback?.({ ip: clientIp, routeType, sessionId })
+                if (
+                    error instanceof ImageGenerationAdmissionError ||
+                    (error instanceof ImageGenerationRunRepositoryError && error.code === 'IMAGE_GENERATION_ALREADY_ACTIVE')
+                ) {
+                    const message =
+                        error instanceof ImageGenerationAdmissionError
+                            ? error.message
+                            : '当前会话已有图像生成任务，请先停止原任务或等待其结束。'
                     await getStreamEventProjector().projectLifecycle({
                         code: error.code,
-                        message: '当前会话已有图像生成任务，请先停止原任务或等待其结束。',
+                        message,
                         ownerSessionHash,
                         runId: streamRunResult.run.id,
                         status: 'failed',
@@ -273,18 +306,30 @@ export async function POST(request: NextRequest) {
 
                     return Response.json(
                         {
-                            code: 'IMAGE_GENERATION_ALREADY_ACTIVE',
+                            code: error.code,
                             diagnostics: createSafeStreamDiagnostics({
-                                errorCode: 'IMAGE_GENERATION_ALREADY_ACTIVE',
+                                errorCode:
+                                    error instanceof ImageGenerationAdmissionError
+                                        ? 'STREAM_SERVICE_UNAVAILABLE'
+                                        : 'IMAGE_GENERATION_ALREADY_ACTIVE',
                                 retryable: false,
                                 runId: streamRunResult.run.id,
                             }),
-                            error: '当前会话已有图像生成任务，请先停止原任务或等待其结束。',
+                            error: message,
+                            ...(error instanceof ImageGenerationAdmissionError && error.limitKey ? { limitKey: error.limitKey } : {}),
                         },
-                        { status: 409 }
+                        { status: error instanceof ImageGenerationAdmissionError ? error.status : 409 }
                     )
                 }
 
+                // 受理前尚无 coordinator 接管，取消和意外异常也必须结束父 Run。
+                await getStreamEventProjector().projectLifecycle({
+                    code: isAbortError(error) ? 'REQUEST_ABORTED' : 'IMAGE_GENERATION_NOT_ADMITTED',
+                    message: isAbortError(error) ? '生图任务已取消。' : '生图任务未受理，请稍后重试。',
+                    ownerSessionHash,
+                    runId: streamRunResult.run.id,
+                    status: isAbortError(error) ? 'cancelled' : 'failed',
+                })
                 throw error
             }
         }
@@ -336,6 +381,7 @@ export async function POST(request: NextRequest) {
         }
 
         const executionContext = {
+            clientIp,
             resolvedModelSelection,
             sessionId,
             signal: undefined,

@@ -24,7 +24,7 @@ const resumeRequestSchema = z
     .strict()
 
 type AgentRunResumeRouteContext = {
-    params: Promise<{ runId: string }> | { runId: string }
+    params: Promise<{ runId: string }>
 }
 
 const agentRunErrorStatusMap: Record<AgentRunApiErrorCode, number> = {

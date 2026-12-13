@@ -9,6 +9,7 @@ import {
 import { calculatorToolDefinition } from './calculator-tool'
 import { cityWeatherToolDefinition } from './city-weather-tool'
 import { datetimeToolDefinition } from './datetime-tool'
+import { generateImageToolDefinition } from './generate-image-tool'
 import { type ChatToolDefinition, createChatToolRegistry, type ToolRuntimeScope } from './registry'
 import { textTransformToolDefinition } from './text-transform-tool'
 import { unitConvertToolDefinition } from './unit-convert-tool'
@@ -17,6 +18,7 @@ import { readUrlToolDefinition } from './web/read-url-tool'
 import { webSearchToolDefinition } from './web/web-search-tool'
 
 const chatToolDefinitions: ChatToolDefinition[] = [
+    generateImageToolDefinition,
     amapPoiSearchToolDefinition,
     amapPoiNearbyToolDefinition,
     amapPoiDetailToolDefinition,

@@ -43,7 +43,7 @@ describe('GET /api/chat/runs/[runId]/image', () => {
     })
 
     it('returns same-origin validated bytes with private no-store headers', async () => {
-        const response = await GET(new NextRequest(`http://localhost/api/chat/runs/${runId}/image`), { params: { runId } })
+        const response = await GET(new NextRequest(`http://localhost/api/chat/runs/${runId}/image`), { params: Promise.resolve({ runId }) })
 
         expect(response.status).toBe(200)
         expect(response.headers.get('Cache-Control')).toBe('private, no-store')
@@ -56,7 +56,7 @@ describe('GET /api/chat/runs/[runId]/image', () => {
 
     it('rejects invalid run IDs before lookup', async () => {
         const response = await GET(new NextRequest('http://localhost/api/chat/runs/not-a-uuid/image'), {
-            params: { runId: 'not-a-uuid' },
+            params: Promise.resolve({ runId: 'not-a-uuid' }),
         })
 
         expect(response.status).toBe(400)
@@ -66,7 +66,7 @@ describe('GET /api/chat/runs/[runId]/image', () => {
     it('maps temporary result expiry without exposing provider details', async () => {
         readOwnedResultMock.mockRejectedValueOnce(new TemporaryImageContentError('IMAGE_RESULT_EXPIRED', 'private provider detail'))
 
-        const response = await GET(new NextRequest(`http://localhost/api/chat/runs/${runId}/image`), { params: { runId } })
+        const response = await GET(new NextRequest(`http://localhost/api/chat/runs/${runId}/image`), { params: Promise.resolve({ runId }) })
         await expect(response.json()).resolves.toEqual({
             code: 'IMAGE_RESULT_EXPIRED',
             error: '临时图片已过期，请重新发起 /image。',

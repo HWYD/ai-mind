@@ -259,19 +259,21 @@ export function createGeneralReActRunPolicyMiddleware(
         beforeModel: {
             canJumpTo: ['end'],
             hook: (state, runtime) =>
-                evaluateBeforeModelPolicy({
-                    batchStatuses: getCurrentBatchStatuses(state.messages, state._currentActionBatch?.orderedCallIds ?? []),
-                    nowMs: runtime.context.clock.now(),
-                    runAborted: runtime.context.runSignal.aborted,
-                    state,
-                }),
+                applyPolicyCounterDeltas(
+                    evaluateBeforeModelPolicy({
+                        batchStatuses: getCurrentBatchStatuses(state.messages, state._currentActionBatch?.orderedCallIds ?? []),
+                        nowMs: runtime.context.clock.now(),
+                        runAborted: runtime.context.runSignal.aborted,
+                        state,
+                    })
+                ),
         },
         afterModel: {
             canJumpTo: ['end'],
             hook: (state, runtime) => {
                 const message = state.messages.at(-1)
                 if (!message || !AIMessage.isInstance(message)) {
-                    return stopUpdate('agent_contract_violation')
+                    return applyPolicyCounterDeltas(stopUpdate('agent_contract_violation'))
                 }
 
                 const update = evaluateAfterModelPolicy({
@@ -280,20 +282,35 @@ export function createGeneralReActRunPolicyMiddleware(
                     nowMs: runtime.context.clock.now(),
                     state,
                 })
-                return {
+                return applyPolicyCounterDeltas({
                     ...update,
                     _loopModelCallCount: boundedCounterDelta(
                         state._loopModelCallCount,
                         GENERAL_REACT_RUNTIME_DEFAULTS.maxLoopModelCalls,
                         1
                     ),
-                }
+                })
             },
         },
         afterAgent: state => {
             options.captureFinalState?.(state)
         },
     })
+}
+
+function applyPolicyCounterDeltas(update: GeneralReActPolicyUpdate): GeneralReActPolicyUpdate {
+    // LangChain 会把 hook 输入与返回值合并后写回图。未修改的累加字段需显式返回零增量。
+    return {
+        _executedToolCallCount: 0,
+        _loopModelCallCount: 0,
+        _modelRetryCount: 0,
+        _observationChars: 0,
+        _toolBearingRoundCount: 0,
+        _toolCallCount: 0,
+        _toolRequestCount: 0,
+        _toolRetryCount: 0,
+        ...update,
+    }
 }
 
 function stopUpdate(stopReason: GeneralReActStopReason): GeneralReActPolicyUpdate {

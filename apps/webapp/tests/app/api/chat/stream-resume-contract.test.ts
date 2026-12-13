@@ -52,7 +52,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
         tasklistDailyLimitPerIp: 10,
         tasklistDailyLimitPerSession: 10,
     }),
-    MemoryRateLimitStore: class MemoryRateLimitStoreMock {
+    RedisRateLimitStore: class RedisRateLimitStoreMock {
         checkAndIncrement = rateLimitCheckAndIncrementMock
     },
     resolveClientIp: () => '127.0.0.1',
@@ -62,6 +62,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
 vi.mock('@/lib/ai/stream-recovery/stream-run-service', () => ({
     StreamRunService: class StreamRunServiceMock {
         createOrReuseRun = streamRunMocks.createOrReuseRunMock
+        replayExistingRequest = streamRunMocks.createOrReuseRunMock
     },
     StreamRunServiceError: streamRunMocks.MockStreamRunServiceError,
 }))

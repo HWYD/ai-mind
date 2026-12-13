@@ -7,7 +7,7 @@ import { resolveSessionId } from '@/lib/ai/rate-limit'
 export const runtime = 'nodejs'
 
 type AgentRunRouteContext = {
-    params: Promise<{ runId: string }> | { runId: string }
+    params: Promise<{ runId: string }>
 }
 
 const agentRunErrorStatusMap: Record<AgentRunApiErrorCode, number> = {

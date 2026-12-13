@@ -180,6 +180,15 @@ export class StreamRunService {
         return Boolean(run && !canReuseExpiredIdempotencyScope(request, run, now))
     }
 
+    async replayExistingRequest(input: CreateOrReuseStreamRunInput): Promise<ReplayedStreamRunResult | null> {
+        return this.reuseExistingRequest(this.prisma, {
+            idempotencyKey: normalizeIdempotencyKey(input.idempotencyKey),
+            now: input.now ?? new Date(),
+            ownerSessionHash: input.ownerSessionHash,
+            requestFingerprint: createRequestFingerprint({ kind: input.kind, request: input.request }),
+        })
+    }
+
     async createOrReuseRun(input: CreateOrReuseStreamRunInput): Promise<CreateOrReuseStreamRunResult> {
         const now = input.now ?? new Date()
         const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey)

@@ -19,10 +19,10 @@ describe('SeedreamImageProvider', () => {
             'https://ark.cn-beijing.volces.com/api/plan/v3/images/generations',
             expect.objectContaining({ method: 'POST' })
         )
-        expect(JSON.parse((fetcher.mock.calls[0]?.[1] as RequestInit).body as string)).toMatchObject({
-            model: 'doubao-seedream-5.0-lite',
+        expect(JSON.parse((fetcher.mock.calls[0]?.[1] as RequestInit).body as string)).toEqual({
+            model: 'doubao-seedream-5.0-flash',
+            prompt: 'A quiet lake',
             response_format: 'url',
-            sequential_image_generation: 'disabled',
             size: '2K',
         })
     })

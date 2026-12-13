@@ -14,6 +14,7 @@ import {
 } from '@/lib/ai/runtime/general-react-agent/middleware/tool-runtime-middleware'
 import { RetryPermitPool } from '@/lib/ai/runtime/general-react-agent/retry-permit-pool'
 import type { ChatToolDefinition } from '@/lib/ai/tools'
+import { createReadUrlToolDefinition } from '@/lib/ai/tools/web/read-url-tool'
 
 function createState(callId = 'call-1', overrides = {}) {
     return {
@@ -37,7 +38,7 @@ function createContext(
     return createGeneralReActRunContext({
         clock: { now: () => Date.now() },
         createPhaseModel: vi.fn() as never,
-        executionContext: { resolvedModelSelection: {} } as never,
+        executionContext: { resolvedModelSelection: {}, streamRecovery: { ownerSessionHash: 'a'.repeat(64), runId: 'run-1' } } as never,
         isTransportClosed: () => false,
         normalizeModelError: vi.fn() as never,
         publishChunk: publishChunk as unknown as (chunk: ChatStreamChunk) => Promise<void>,
@@ -355,6 +356,74 @@ describe('general-react-agent tool runtime middleware', () => {
         expect(JSON.stringify(publishedChunks)).not.toContain('https://example.com/docs')
         expect(getUpdate(command)._callFingerprints).toHaveLength(1)
         expect(getOnlyToolMessage(command).metadata).toMatchObject({ observationStatus: 'success' })
+    })
+
+    it('skips a repeated read without calling the provider twice or publishing a failure', async () => {
+        const url = 'https://example.com/docs'
+        const read = vi.fn(async () => ({ markdown: '正文', requestedUrl: url, truncated: false }))
+        const publishChunk = vi.fn()
+        const context = createContext([createReadUrlToolDefinition({ read, search: vi.fn() })], publishChunk)
+        const log = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+        try {
+            await executeGeneralReActToolCall({
+                context,
+                state: createState(),
+                toolCall: { args: { url }, id: 'call-1', name: 'read-url', type: 'tool_call' },
+            })
+            publishChunk.mockClear()
+
+            const command = await executeGeneralReActToolCall({
+                context,
+                state: createState('call-2'),
+                toolCall: { args: { url: `${url}#heading` }, id: 'call-2', name: 'read-url', type: 'tool_call' },
+            })
+
+            expect(read).toHaveBeenCalledOnce()
+            expect(publishChunk.mock.calls.map(([chunk]) => chunk.type)).toEqual(['tool-start', 'tool-end'])
+            const [start, end] = publishChunk.mock.calls.map(([chunk]) => chunk)
+            expect(end).toMatchObject({ action: 'read-skipped-duplicate', partId: start.partId, toolName: 'read-url' })
+            expect(end.sources).toBeUndefined()
+            expect(getOnlyToolMessage(command)).toMatchObject({
+                metadata: { executed: false, observationStatus: 'duplicate' },
+                tool_call_id: 'call-2',
+            })
+            expect(log).toHaveBeenCalledExactlyOnceWith('[general-react] read-url issue', {
+                reason: 'duplicate',
+                runId: 'run-1',
+                toolName: 'read-url',
+            })
+        } finally {
+            log.mockRestore()
+        }
+    })
+
+    it('keeps a blocked read as a failure and logs only the safe reason', async () => {
+        const read = vi.fn()
+        const publishChunk = vi.fn()
+        const log = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+        try {
+            await executeGeneralReActToolCall({
+                context: createContext([createReadUrlToolDefinition({ read, search: vi.fn() })], publishChunk),
+                state: createState(),
+                toolCall: {
+                    args: { url: 'https://example.com/docs?token=private-value' },
+                    id: 'call-1',
+                    name: 'read-url',
+                    type: 'tool_call',
+                },
+            })
+
+            expect(read).not.toHaveBeenCalled()
+            expect(publishChunk.mock.calls.map(([chunk]) => chunk.type)).toEqual(['tool-start', 'error'])
+            expect(log).toHaveBeenCalledExactlyOnceWith('[general-react] read-url issue', {
+                reason: 'WEB_URL_DENIED',
+                runId: 'run-1',
+                toolName: 'read-url',
+            })
+            expect(JSON.stringify(publishChunk.mock.calls)).not.toContain('private-value')
+        } finally {
+            log.mockRestore()
+        }
     })
 
     it('同 fingerprint 重复调用不执行 Tool，并只返回一个 paired ToolMessage', async () => {

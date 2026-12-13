@@ -9,6 +9,7 @@ import { z } from 'zod'
 
 import {
     chatStreamEventEnvelopeSchema as streamEventEnvelopeSchema,
+    imageResultMetadataSchema,
     publicSourceRecordSchema,
     streamLifecyclePayloadSchema,
 } from '@/lib/ai/stream-chunk-schema'
@@ -88,10 +89,14 @@ export const completedAssistantPartsSchema = z
                     sources: z.array(publicSourceRecordSchema).max(5).optional(),
                 })
                 .strict(),
+            imageResultMetadataSchema.safeExtend({ id: completedDisplayString, type: z.literal('image-result') }),
         ])
     )
     .min(1)
     .refine(parts => parts.some(part => part.type === 'text'), { message: 'A completed answer requires public text.' })
+    .refine(parts => parts.filter(part => part.type === 'image-result').length <= 1, {
+        message: 'A completed answer permits at most one image.',
+    })
 
 export const completedRunFinalStateSchema = z
     .object({

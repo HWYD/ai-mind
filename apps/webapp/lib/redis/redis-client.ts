@@ -89,7 +89,14 @@ export class RedisRuntimeClient {
         return () => this.unavailableListeners.delete(listener)
     }
 
-    async withClient<T>(operation: (client: RedisClientType) => Promise<T>): Promise<T> {
+    async withClient<T>(
+        operation: (client: RedisClientType) => Promise<T>,
+        options: { reconnectIfUnavailable?: boolean } = {}
+    ): Promise<T> {
+        // 新配额申请可重新建连，原命令失败或结果未知时仍不重发。
+        if (options.reconnectIfUnavailable && this.status.state === 'unavailable') {
+            this.status = { state: 'idle' }
+        }
         const client = await this.connect()
 
         try {

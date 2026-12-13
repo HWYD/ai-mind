@@ -23,7 +23,6 @@ export class SeedreamImageProvider implements ImageGenerationProvider {
                     model: seedreamImageProviderConfig.model,
                     prompt: input.prompt,
                     response_format: 'url',
-                    sequential_image_generation: 'disabled',
                     size: seedreamImageProviderConfig.sizeByAspectRatio[input.aspectRatio],
                 }),
                 headers: {

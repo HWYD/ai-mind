@@ -1,7 +1,7 @@
 import type { ChatStreamChunk } from '@ai-mind/stream-core/protocol'
 
 import { normalizeSafeResourceUri } from '@/lib/ai/safe-public-url'
-import type { MindMessage, MindMessagePart } from '@/lib/ai/types/message'
+import type { ImageResultPart, MindMessage, MindMessagePart } from '@/lib/ai/types/message'
 
 import {
     createAgentInterruptPart,
@@ -61,6 +61,7 @@ export interface StreamMessageState {
     activeStream: StreamActiveState
     lastAppliedDurableSequence: number
     messages: MindMessage[]
+    pendingImageResults: ImageResultPart[]
     terminalState: 'cancelled' | 'completed' | 'failed' | 'rejected' | 'version_mismatch' | null
 }
 
@@ -94,6 +95,7 @@ export function createStreamMessageState(messages: MindMessage[] = []): StreamMe
         activeStream: createInitialActiveStreamState(),
         lastAppliedDurableSequence: 0,
         messages,
+        pendingImageResults: [],
         terminalState: null,
     }
 }
@@ -280,7 +282,11 @@ export function reduceStreamChunk(
 
     const result = reduceStreamChunkInternal(state, chunk, terminalState)
 
-    if (result.fatalError || !durableEvent) {
+    if (result.fatalError) {
+        return { ...result, state: { ...result.state, pendingImageResults: [] } }
+    }
+
+    if (!durableEvent) {
         return result
     }
 
@@ -483,10 +489,18 @@ function reduceStreamChunkInternal(
             return updateActiveMessage(state, (messages, messageId) =>
                 upsertImageBriefPart(messages, messageId, createImageBriefPart(chunk))
             )
-        case 'image-result-ready':
-            return updateActiveMessage(state, (messages, messageId) =>
-                upsertImageResultPart(messages, messageId, createImageResultPart(chunk))
-            )
+        case 'image-result-ready': {
+            if (!state.activeStream.messageId || state.terminalState) {
+                return { state }
+            }
+            const result = createImageResultPart(chunk)
+            return {
+                state: {
+                    ...state,
+                    pendingImageResults: [...state.pendingImageResults.filter(part => part.runId !== chunk.runId), result],
+                },
+            }
+        }
         case 'text-start':
             return applyMessagesAndActiveStream(state, appendActivePartMessages(state, createTextPart('', chunk.partId)), {
                 ...state.activeStream,
@@ -617,16 +631,23 @@ function reduceStreamChunkInternal(
                 return failClosed(state, 'Cannot finish with unresolved Agent text.')
             }
             const messageStatus = terminalState === 'cancelled' ? 'cancelled' : terminalState === 'completed' ? 'completed' : 'failed'
-            const messages =
+            let messages =
                 activeMessage?.status === 'paused' || !state.activeStream.messageId || !terminalState
                     ? state.messages
                     : updateMessageStatus(state.messages, state.activeStream.messageId, messageStatus)
+
+            if (terminalState === 'completed' && state.activeStream.messageId) {
+                for (const image of state.pendingImageResults) {
+                    messages = upsertImageResultPart(messages, state.activeStream.messageId, image)
+                }
+            }
 
             return {
                 state: {
                     ...state,
                     activeStream: createInitialActiveStreamState(),
                     messages: pruneTransientMessages(messages),
+                    pendingImageResults: [],
                     terminalState,
                 },
             }

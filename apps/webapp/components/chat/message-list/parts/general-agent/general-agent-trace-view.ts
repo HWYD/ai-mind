@@ -79,6 +79,9 @@ function getToolRowLabel(part: ToolPart, status: GeneralAgentTraceRowStatus, sea
                     ? '搜索步骤未完成'
                     : '已停止搜索网页'
         case 'read-url':
+            if (status === 'completed' && part.action === 'read-skipped-duplicate') {
+                return '已跳过重复读取'
+            }
             return status === 'running'
                 ? '正在读取页面'
                 : status === 'completed'

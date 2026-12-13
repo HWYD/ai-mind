@@ -29,15 +29,21 @@ const completedAssistantMessageInputSchema = completedAssistantMessageIdentitySc
     .refine(value => (value.lastSequence === undefined) !== (value.terminalSequence === undefined), {
         message: 'Provide exactly one completed terminal sequence or previous sequence.',
     })
+    .refine(value => value.parts.every(part => part.type !== 'image-result' || part.runId === value.streamRunId), {
+        message: 'Completed image must belong to its parent run.',
+        path: ['parts'],
+    })
 
 type AccumulatedTextPart = { text: string; ended: boolean }
 type CompletedTool = Extract<z.infer<typeof completedAssistantPartsSchema>[number], { type: 'tool' }>
+type CompletedImage = Extract<z.infer<typeof completedAssistantPartsSchema>[number], { type: 'image-result' }>
 
 export class CompletedAssistantMessageAccumulator {
     private readonly identity: z.infer<typeof completedAssistantMessageIdentitySchema>
     private readonly textParts = new Map<string, AccumulatedTextPart>()
     private readonly agentTextParts = new Map<string, string>()
     private readonly completedTools = new Map<string, CompletedTool>()
+    private readonly images = new Map<string, CompletedImage>()
     private lastSequence = 0
     private finalized = false
 
@@ -66,7 +72,13 @@ export class CompletedAssistantMessageAccumulator {
             throw new Error('Projected assistant message identity does not match.')
         }
 
-        if (payload.type === 'tool-end') {
+        if (payload.type === 'image-result-ready') {
+            if (payload.runId !== this.identity.streamRunId) {
+                throw new Error('Image result belongs to a different run.')
+            }
+            const { partId, type: _type, ...metadata } = payload
+            this.images.set(payload.runId, { ...metadata, id: partId, type: 'image-result' })
+        } else if (payload.type === 'tool-end') {
             this.completedTools.set(payload.partId, {
                 ...(payload.action ? { action: payload.action } : {}),
                 id: payload.partId,
@@ -134,7 +146,7 @@ export class CompletedAssistantMessageAccumulator {
         })).filter(part => part.text.trim().length > 0)
         const candidate = createCompletedAssistantMessageCandidate({
             ...this.identity,
-            parts: [...this.completedTools.values(), ...parts],
+            parts: [...this.completedTools.values(), ...parts, ...this.images.values()],
             ...(input.terminalSequence === undefined ? { lastSequence: this.lastSequence } : { terminalSequence: input.terminalSequence }),
         })
 

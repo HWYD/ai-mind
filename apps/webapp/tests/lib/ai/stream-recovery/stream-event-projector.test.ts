@@ -41,6 +41,32 @@ class FakeStreamEventStore {
 }
 
 describe('stream-event-projector', () => {
+    it('projects a parent chat image reference as a non-terminal runtime event', () => {
+        const result = projector.projectRuntimeEvent({
+            runId,
+            sequence: 4,
+            chunk: {
+                type: 'image-result-ready',
+                runId,
+                partId: `image-result-${runId}`,
+                contentPath: `/api/chat/runs/${runId}/image`,
+                expiresAt: '2026-12-13T10:10:00.000Z',
+                suggestedFileName: `ai-mind-image-${runId}.png`,
+                temporary: true,
+            },
+        })
+        expect(result).toMatchObject({ runId, sequence: 4, eventKind: 'chunk', payload: { type: 'image-result-ready', runId } })
+        expect(result).not.toHaveProperty('terminal')
+        expect(result).not.toHaveProperty('agentRunId')
+        expect(() =>
+            projector.projectRuntimeEvent({
+                runId: 'other-run',
+                sequence: 4,
+                chunk: result.payload as Extract<typeof result.payload, { type: 'image-result-ready' }>,
+            })
+        ).toThrow()
+    })
+
     let fakeStore: FakeStreamEventStore
     let projector: StreamEventProjector
 

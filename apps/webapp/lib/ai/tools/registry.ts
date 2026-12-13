@@ -7,6 +7,10 @@ export const toolRuntimeScopes = ['skill-binding', 'delivery-chain-manager', 'ge
 export type ToolRuntimeScope = (typeof toolRuntimeScopes)[number]
 
 export const toolExecutionProfiles = Object.freeze({
+    'artifact-generation': Object.freeze({
+        maxAttemptTimeoutMs: 120000,
+        maxRetriesPerCall: 0,
+    }),
     'local-deterministic': Object.freeze({
         maxAttemptTimeoutMs: 5000,
         maxRetriesPerCall: 0,
@@ -21,7 +25,7 @@ const standardToolExecutionPolicySchema = z
     .object({
         attemptTimeoutMs: z.number().int().positive().optional(),
         kind: z.literal('standard-tool'),
-        profile: z.enum(['local-deterministic', 'remote-readonly']),
+        profile: z.enum(['local-deterministic', 'remote-readonly', 'artifact-generation']),
         retrySafe: z.boolean(),
     })
     .strict()

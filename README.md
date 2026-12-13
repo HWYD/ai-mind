@@ -6,7 +6,7 @@ AI Mind 是一个持续演进的 **AI Native Runtime Skeleton**。它通过一�
 
 ![AI Mind General ReAct 流式 Trace 演示](./assets/screenshots/ai-mind-v0.6.0.png)
 
-> 当前代码版本为 [v0.6.3 Redis Runtime Events MVP](./docs/releases/v0.6.3.md)。本地开发环境已验证，生产部署待验收。
+> 当前开发版本为 [v0.6.4 Image Tool & Redis Rate Limiting](./docs/releases/v0.6.4.md)。功能、真实模型、构建与浏览器验收均在本地通过，生产部署待验收。
 
 ## 项目定位与边界
 
@@ -55,7 +55,7 @@ flowchart TD
     CATALOG --> PROVIDERS["Provider Registry<br/>Ollama / Qwen / DeepSeek"]
 
     GENERAL --> CAPABILITY["Capability / Skill 解析"]
-    CAPABILITY --> INTERNAL["Internal Tools<br/>计算 / 时间 / Web"]
+    CAPABILITY --> INTERNAL["Internal Tools<br/>计算 / 时间 / Web / 生图"]
     CAPABILITY --> LOCAL["Local stdio MCP<br/>weather-server / project-docs-server"]
     CAPABILITY --> REMOTE["Remote Streamable HTTP MCP<br/>project-assistant-service"]
 
@@ -67,7 +67,7 @@ flowchart TD
 
 - API Route 只负责请求边界、模型白名单、路由识别与错误映射；chat-service 只创建并包装 NDJSON 流。
 - Runtime 负责会话构建、上下文和记忆边界、受控执行路径以及安全终态。
-- General ReAct 处理普通聊天；Tasklist、Delivery Chain 和 Image Agent 保持各自独立的入口与协议。
+- General ReAct 处理普通聊天并可调用生图 Tool。Tasklist、Delivery Chain 和 `/image` 各有明确入口与运行时边界。
 - Capability 层分别描述 Tool、Resource、Prompt 的来源与执行方式，MCP 不直接污染主 Runtime。
 - stream-core 定义公开流协议；浏览器把事件归并为消息正文、Tool Trace、Agent 过程和 Artifact。
 
@@ -76,7 +76,8 @@ flowchart TD
 ### Runtime 与 Stream
 
 - 主链保持 API Route -> chat-service -> Runtime -> stream-core -> UI 的单向分层。
-- 普通聊天通过 Redis 暂存公开事件，在 PostgreSQL 提交完整回答后发送完成终态。Redis 不可用时，当前连接仍能接收回答。
+- 普通聊天通过 Redis 暂存公开事件，在 PostgreSQL 提交完整回答后发送完成终态。已受理聊天的补流存储故障时，当前连接仍能接收回答。
+- 每日次数限流由 Redis 共享计数，北京时间 00:00 重置。启用限流时，Redis 故障会拒绝新的配额申请。
 - 普通聊天的 General ReAct 在自然且无 Tool 的模型轮次中直接流式形成最终正文；含 Tool 的公开说明、Tool 与安全来源按发生顺序展示。
 - agent-text-_ 与既有 text-_、专用 Agent chunk 并存，前端不读取 raw reasoning 或 Provider payload。
 
@@ -94,18 +95,20 @@ flowchart TD
 
 ## 当前状态与能力
 
-| 领域               | 当前可用范围                                                                                                                                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 普通聊天           | General ReAct Agent、流式 Markdown、public-safe Tool Trace、可恢复流、受控 normal / constrained 收口；已完成的 constrained Run 仍展示为“已完成思考”。                                                                          |
-| Tool 与 Capability | web-search、read-url、calculator、datetime、text-transform、unit-convert、city-weather，以及九项固定高德地图只读 Tool；Tasklist scope 另有 validate_tasklist_structure，Reader scope 可使用 remote MCP check_doc_consistency。 |
-| Skill 与 MCP       | utility-skill、reader-skill；local stdio MCP 与 remote Streamable HTTP MCP 的 Tool / Resource / Prompt 最小闭环。                                                                                                              |
-| 专用 Agent         | Tasklist Agent、Controlled Delivery Manager 与 Image Generation Agent 均使用明确命令入口、有限步骤和独立运行时边界。                                                                                                           |
-| 会话与记忆         | browser-session 会话恢复、服务器短期 ThreadState、token-aware compaction 与受限 UserMemory semantic retrieval。                                                                                                                |
-| 工程化             | pnpm + Turborepo workspace、stream-core 共享协议、数据库集成验证、容器化与 GitHub Actions 交付基线。                                                                                                                           |
+| 领域               | 当前可用范围                                                                                                                                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 普通聊天           | General ReAct Agent、流式 Markdown、public-safe Tool Trace、可恢复流、受控 normal / constrained 收口；已完成的 constrained Run 仍展示为“已完成思考”。                                                                                          |
+| Tool 与 Capability | generate_image、web-search、read-url、calculator、datetime、text-transform、unit-convert、city-weather，以及九项固定高德地图只读 Tool；Tasklist scope 另有 validate_tasklist_structure，Reader scope 可使用 remote MCP check_doc_consistency。 |
+| Skill 与 MCP       | utility-skill、reader-skill；local stdio MCP 与 remote Streamable HTTP MCP 的 Tool / Resource / Prompt 最小闭环。                                                                                                                              |
+| 专用 Agent         | Tasklist Agent、Controlled Delivery Manager 与 Image Generation Agent 均使用明确命令入口、有限步骤和独立运行时边界。                                                                                                                           |
+| 会话与记忆         | browser-session 会话恢复、服务器短期 ThreadState、token-aware compaction 与受限 UserMemory semantic retrieval。                                                                                                                                |
+| 工程化             | pnpm + Turborepo workspace、stream-core 共享协议、数据库集成验证、容器化与 GitHub Actions 交付基线。                                                                                                                                           |
 
 桌面侧提供 Electron Desktop Host，支持 Windows x64 与 macOS arm64，并通过固定 Origin 承载在线 Webapp；公开预览为未签名实验版，不提供自动更新。
 
-当前仍不包含开放式多 Agent 平台、分布式限流、Agent Trace 服务端历史库、可写副作用 Tool 或完整数据产品化能力。
+生图固定使用 `doubao-seedream-5.0-flash`。普通聊天与 `/image` 共享每日生图次数，沿用原配额和预览缓存，父 Run 完成后开放图片读取。Redis 重启会清空当日计数，结果未知时可能保守误扣。
+
+后续方向包括更开放的 Agent 协作、Agent Trace 服务端历史库及更完整的数据层。
 
 ## 项目文档与开发治理
 
@@ -120,6 +123,7 @@ flowchart TD
 - **v0.6.1 General ReAct Agent Streaming**：自然无 Tool 正文在同一模型轮次直接成为最终回答；agent-text-\* 区分 pending、commentary、final answer，并以 normal / constrained 表达安全收口边界。
 - **v0.6.2 AMap MCP Tools**：增加九项固定高德地图只读 Tool，以 server-only Key、统一 schema/安全参数校验与安全 Trace 接入普通 General ReAct 聊天。
 - **[v0.6.3 Redis Runtime Events MVP](./docs/versions/v0.6.3-redis-runtime-events.md)** 支持同页补流、Redis 故障时继续回答和已完成答案取回。见 [ADR-0021](./docs/adr/0021-redis-runtime-event-hot-tail.md)。
+- **[v0.6.4 Image Tool & Redis Rate Limiting](./docs/versions/v0.6.4-image-tool-redis-rate-limit.md)** 普通聊天自主调用单张生图 Tool，两个入口共享图片配额，每日次数由 Redis 原子计数并在北京时间 00:00 重置。
 
 详细设计与交付记录见 [v0.6.0 Version](./docs/versions/v0.6.0-general-react-agent-mvp.md)、[v0.6.0 Release](./docs/releases/v0.6.0.md)、[v0.6.1 Version](./docs/versions/v0.6.1-general-react-agent-streaming.md)、[v0.6.1 Release](./docs/releases/v0.6.1.md)、[v0.6.2 Version](./docs/versions/v0.6.2-amap-mcp-tools.md)、[v0.6.2 Release](./docs/releases/v0.6.2.md) 和 [ADR-0020](./docs/adr/0020-amap-mcp-tool-boundary.md)。
 
@@ -142,7 +146,7 @@ pnpm dev:db:setup
 pnpm dev
 ```
 
-`pnpm dev` 自动准备 `ai-mind-local` 内的 PostgreSQL（5433）和 Redis（6380），两者只监听本机。已在 shell 指定 `REDIS_URL` 时沿用外部服务。Redis 启动失败时仍可聊天，但断线补流可能不可用。
+`pnpm dev` 自动准备 `ai-mind-local` 内的 PostgreSQL（5433）和 Redis（6380），两者只监听本机。已在 shell 指定 `REDIS_URL` 时沿用外部服务。限流默认启用，Redis 不可用时新请求返回配额服务不可用。开发配置可通过 `AI_MIND_RATE_LIMIT_ENABLED=off` 显式关闭次数限流。
 
 用 `pnpm dev:infra:logs` 查看日志，`pnpm dev:infra:down` 停止整组并保留数据库卷。首次从独立 Redis 项目升级时，先停掉旧的 `ai-mind-dev-redis` 以释放 6380 端口。详见[本地开发与镜像验收](./docs/architecture/monorepo-pnpm-turborepo-governance.md)和[生产部署](./docs/architecture/production-deployment.md)。
 
@@ -167,6 +171,7 @@ pnpm dev
 - 选择 /summary，引用 @demo://README.md，输入：帮我总结这个 demo workspace 的边界设计。
 - 选择 /tasklist，引用 @demo://version-plans/v034-langsmith-observability.md，输入：基于这个版本方案生成 tasklist 草稿。
 - 输入：/delivery-chain 帮我规划一个登录表单，支持手机号、密码、错误提示和加载状态。
+- 配置生图 Key 后，输入“请帮我生成一张猫咪在阳台吃饭的图片，方形，温暖日光”，或使用 `/image` 专用入口。
 
 /tasklist 只有配合 @demo://version-plans/\*.md 才进入受控 Agent；/check 当前是任务意图 hint，不等同于立即执行 remote Tool。
 
@@ -247,6 +252,7 @@ AI Mind 采用小版本渐进式演进，每个版本只解决一个明确的运
 | v0.6.1  | General ReAct Agent Streaming                      | 自然无 Tool 正文在同一模型轮次收口；agent-text-\* 将可见正文、Tool Trace、最终答案、Memory 与恢复边界统一为可回放的 phase-aware 语义                                            |
 | v0.6.2  | AMap MCP Tools                                     | 普通聊天增加九项固定高德地图只读 Tool，以 server-only Key、静态 allowlist、统一 schema/安全参数校验和 public-safe Trace 接入受控 Tool Runtime                                   |
 | v0.6.3  | Redis Runtime Events MVP                           | 普通聊天用 Redis 短期回放，PostgreSQL 保存完成态回答，专用流保留原回放路径                                                                                                      |
+| v0.6.4  | Image Tool & Redis Rate Limiting                   | General ReAct 自主生图，兼容 `/image`，Redis 共享每日次数配额并采用北京时间窗口及 Fail-closed                                                                                   |
 
 完整版本设计、发布记录和任务清单见 [docs](./docs)。
 
@@ -258,7 +264,7 @@ AI Mind 采用小版本渐进式演进，每个版本只解决一个明确的运
 - [x] 多会话、可恢复流、token-aware memory compaction 与 UserMemory。
 - [x] General ReAct Runtime、public-safe Trace 与同轮流式最终正文。
 - [x] pnpm / Turborepo 工程治理、容器化部署与 CI 验证基线。
-- [ ] Redis / KV 分布式限流。
+- [x] Redis 共享每日次数限流与北京时间窗口。
 - [ ] 持久化 UsageLog、成本观测与 Agent Trace。
 - [ ] tasklist 最终草稿保存与更完整的数据层。
 

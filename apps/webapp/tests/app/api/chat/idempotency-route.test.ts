@@ -52,7 +52,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
         tasklistDailyLimitPerIp: 10,
         tasklistDailyLimitPerSession: 10,
     }),
-    MemoryRateLimitStore: class MemoryRateLimitStoreMock {
+    RedisRateLimitStore: class RedisRateLimitStoreMock {
         checkAndIncrement = rateLimitCheckAndIncrementMock
         rollback = rateLimitRollbackMock
     },
@@ -63,6 +63,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
 vi.mock('@/lib/ai/stream-recovery/stream-run-service', () => ({
     StreamRunService: class StreamRunServiceMock {
         createOrReuseRun = streamRunMocks.createOrReuseRunMock
+        replayExistingRequest = streamRunMocks.createOrReuseRunMock
         hasReusableRequest = streamRunMocks.hasReusableRequestMock
     },
     StreamRunServiceError: streamRunMocks.MockStreamRunServiceError,
@@ -123,6 +124,15 @@ describe('POST /api/chat idempotency route', () => {
         })
         touchConversationMock.mockResolvedValue(undefined)
         streamChatMock.mockResolvedValue(new Response('ok'))
+    })
+
+    it.each(['unavailable', 'duplicate'])('fails closed for a %s quota without an existing run', async status => {
+        rateLimitCheckAndIncrementMock.mockResolvedValue({ allowed: false, status })
+        const response = await POST(createPostRequest(createUserPayload(), createStreamHeaders('new-key')))
+        expect(response.status).toBe(503)
+        expect(streamRunMocks.createOrReuseRunMock).not.toHaveBeenCalled()
+        expect(streamChatMock).not.toHaveBeenCalled()
+        expect(rateLimitRollbackMock).not.toHaveBeenCalled()
     })
 
     it('returns one initial stream and replay descriptors for concurrent duplicate POSTs', async () => {

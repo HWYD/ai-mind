@@ -1,6 +1,7 @@
 import { getPrismaClient } from '@ai-mind/database'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ImageGenerationAdmission } from '@/lib/ai/runtime/image-generation-agent/image-generation-admission'
 import {
     ImageGenerationRunRepository,
     ImageGenerationRunRepositoryError,
@@ -153,6 +154,94 @@ describeWithDatabase('ImageGenerationRun repository integration', () => {
         expect(await repository.cleanupExpiredResults({ now: new Date(now.getTime() + 30_000) })).toBe(0)
         expect(await prisma!.imageGenerationRun.findUniqueOrThrow({ where: { streamRunId: created.streamRunId } })).toMatchObject({
             providerResultStatus: 'expired',
+            providerResultUrl: null,
+        })
+    })
+
+    it('shares active ownership across chat Tool and legacy image parents', async () => {
+        const repository = new ImageGenerationRunRepository()
+        const first = await createStreamRun()
+        const second = await createStreamRun()
+        await prisma!.streamRun.update({ where: { id: first.id }, data: { kind: 'chat' } })
+        const results = await Promise.allSettled(
+            [first, second].map(parent =>
+                repository.createActiveRun({
+                    activeLeaseExpiresAt: new Date(Date.now() + 60_000),
+                    assistantMessageId: `assistant-${parent.id}`,
+                    conversationId: `conversation-${parent.id}`,
+                    ownerSessionHash,
+                    streamRunId: parent.id,
+                })
+            )
+        )
+        expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+        expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
+    })
+
+    it('rolls back admission when the persisted parent is cancelled before the final check', async () => {
+        const repository = new ImageGenerationRunRepository()
+        const { id: runId } = await createStreamRun()
+        const receipt = { admissionKey: 'admission', expiresAtMs: Date.now() + 60_000, ipKey: 'ip', sessionKey: 'session', token: 'token' }
+        const quotas = {
+            checkAndIncrement: async () => {
+                await prisma!.streamRun.update({ where: { id: runId }, data: { cancelRequestedAt: new Date() } })
+                return { allowed: true, status: 'admitted', receipt } as const
+            },
+            rollback: vi.fn(async () => true),
+        }
+        const admission = new ImageGenerationAdmission(repository, quotas)
+
+        await expect(
+            admission.admit({
+                activeLeaseExpiresAt: new Date(Date.now() + 60_000),
+                assistantMessageId: 'assistant',
+                conversationId: 'conversation',
+                ip: '127.0.0.1',
+                ownerSessionHash,
+                sessionId: 'session',
+                streamRunId: runId,
+            })
+        ).rejects.toMatchObject({ code: 'IMAGE_GENERATION_NOT_ADMITTED' })
+        expect(quotas.rollback).toHaveBeenCalledExactlyOnceWith(receipt)
+        expect(await repository.getOwnedRun({ ownerSessionHash, runId })).toMatchObject({ status: 'failed', activeOwnerSessionHash: null })
+    })
+
+    it.each(['cancel', 'expired'] as const)('blocks Provider claim and publication after %s', async condition => {
+        const repository = new ImageGenerationRunRepository()
+        const created = await createActiveImageRun(repository)
+        if (condition === 'cancel') {
+            await prisma!.streamRun.update({ where: { id: created.streamRunId }, data: { cancelRequestedAt: new Date() } })
+        } else {
+            await prisma!.imageGenerationRun.update({
+                where: { id: created.id },
+                data: { activeLeaseExpiresAt: new Date(Date.now() - 1000) },
+            })
+        }
+        expect(await repository.markGenerationStarted(created.streamRunId)).toBeUndefined()
+        await prisma!.imageGenerationRun.update({ where: { id: created.id }, data: { imageGenerationCount: 1 } })
+        expect(
+            await repository.publishResult({
+                runId: created.streamRunId,
+                providerResultUrl: 'https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/result.jpg',
+            })
+        ).toBeUndefined()
+    })
+
+    it('discards generated results when the parent fails and preserves completed deliveries', async () => {
+        const repository = new ImageGenerationRunRepository()
+        const created = await createActiveImageRun(repository)
+        await repository.markGenerationStarted(created.streamRunId)
+        await repository.publishResult({
+            runId: created.streamRunId,
+            providerResultUrl: 'https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/result.jpg',
+        })
+        await prisma!.streamRun.update({ where: { id: created.streamRunId }, data: { status: 'completed' } })
+        await repository.markFailed({ runId: created.streamRunId, failureCode: 'cleanup', publicFailureMessage: 'cleanup' })
+        expect((await repository.getOwnedRun({ ownerSessionHash, runId: created.streamRunId })).providerResultStatus).toBe('ready')
+        await prisma!.streamRun.update({ where: { id: created.streamRunId }, data: { status: 'failed' } })
+        await repository.markFailed({ runId: created.streamRunId, failureCode: 'parent-failed', publicFailureMessage: 'parent failed' })
+        expect(await repository.getOwnedRun({ ownerSessionHash, runId: created.streamRunId })).toMatchObject({
+            providerResultStatus: 'discarded',
             providerResultUrl: null,
         })
     })

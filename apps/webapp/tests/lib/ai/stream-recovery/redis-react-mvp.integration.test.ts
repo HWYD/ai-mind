@@ -98,7 +98,7 @@ function reconnect(runId: string, after: number) {
         new NextRequest(`http://localhost/api/chat/runs/${runId}/stream?after=${after}`, {
             headers: { cookie: `ai-mind-session-id=${sessionId}` },
         }),
-        { params: { runId } }
+        { params: Promise.resolve({ runId }) }
     )
 }
 

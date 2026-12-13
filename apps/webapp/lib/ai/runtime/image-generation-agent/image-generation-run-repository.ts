@@ -105,6 +105,19 @@ export class ImageGenerationRunRepository {
         return run
     }
 
+    async getPendingAdmissionLease(input: { ownerSessionHash: string; runId: string }): Promise<Date | null> {
+        const run = await this.prisma.imageGenerationRun.findFirst({
+            select: { activeLeaseExpiresAt: true },
+            where: {
+                activeOwnerSessionHash: input.ownerSessionHash,
+                status: 'running',
+                streamRunId: input.runId,
+                streamRun: { status: 'running', cancelRequestedAt: null },
+            },
+        })
+        return run?.activeLeaseExpiresAt ?? null
+    }
+
     async recordPublicBrief(input: { runId: string; summary: PublicImageBriefSummary }): Promise<ImageGenerationRun | undefined> {
         const summary = publicImageBriefSummarySchema.parse(input.summary)
         const updated = await this.prisma.imageGenerationRun.updateMany({
@@ -139,7 +152,7 @@ export class ImageGenerationRunRepository {
         return updated.count === 1 ? this.prisma.imageGenerationRun.findUniqueOrThrow({ where: { streamRunId: runId } }) : undefined
     }
 
-    async markGenerationStarted(runId: string): Promise<ImageGenerationRun | undefined> {
+    async markGenerationStarted(runId: string, now = new Date()): Promise<ImageGenerationRun | undefined> {
         const updated = await this.prisma.imageGenerationRun.updateMany({
             data: {
                 imageGenerationCount: {
@@ -148,12 +161,14 @@ export class ImageGenerationRunRepository {
                 stage: 'generating',
             },
             where: {
+                activeLeaseExpiresAt: { gt: now },
                 activeOwnerSessionHash: {
                     not: null,
                 },
                 imageGenerationCount: 0,
                 status: 'running',
                 streamRunId: runId,
+                streamRun: { status: 'running', cancelRequestedAt: null },
             },
         })
 
@@ -178,9 +193,11 @@ export class ImageGenerationRunRepository {
                 status: 'completed',
             },
             where: {
+                activeLeaseExpiresAt: { gt: now },
                 imageGenerationCount: 1,
                 status: 'running',
                 streamRunId: input.runId,
+                streamRun: { status: 'running', cancelRequestedAt: null },
             },
         })
 
@@ -340,8 +357,9 @@ export class ImageGenerationRunRepository {
                 status,
             },
             where: {
-                status: 'running',
+                status: { in: ['running', 'completed'] },
                 streamRunId: runId,
+                streamRun: { status: { not: 'completed' } },
             },
         })
 

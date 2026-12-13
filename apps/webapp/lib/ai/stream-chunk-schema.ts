@@ -22,6 +22,30 @@ import {
 
 const strictObject = <Shape extends z.ZodRawShape>(shape: Shape) => z.object(shape).strict()
 
+export const imageResultMetadataSchema = strictObject({
+    runId: z.string().min(1),
+    contentPath: z.string().regex(/^\/api\/chat\/runs\/[^/]+\/image$/),
+    expiresAt: z.string().datetime({ offset: true }),
+    height: z.number().int().positive().optional(),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
+    suggestedFileName: z
+        .string()
+        .min(1)
+        .max(160)
+        .regex(/^[^\\/]+$/),
+    temporary: z.literal(true),
+    width: z.number().int().positive().optional(),
+}).superRefine((result, context) => {
+    if (result.contentPath !== `/api/chat/runs/${result.runId}/image`) {
+        context.addIssue({ code: 'custom', message: 'contentPath must belong to runId.', path: ['contentPath'] })
+    }
+})
+
+export const imageResultReadyChunkSchema = imageResultMetadataSchema.safeExtend({
+    type: z.literal('image-result-ready'),
+    partId: z.string().min(1),
+})
+
 const publicSourceUrlSchema = z
     .string()
     .trim()
@@ -408,33 +432,7 @@ const baseChatStreamChunkSchema = z.discriminatedUnion('type', [
         runId: z.string().min(1),
         summary: imageBriefSummarySchema,
     }),
-    z
-        .object({
-            type: z.literal('image-result-ready'),
-            partId: z.string().min(1),
-            runId: z.string().min(1),
-            contentPath: z.string().regex(/^\/api\/chat\/runs\/[^/]+\/image$/),
-            expiresAt: z.string().datetime({ offset: true }),
-            height: z.number().int().positive().optional(),
-            mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
-            suggestedFileName: z
-                .string()
-                .min(1)
-                .max(160)
-                .regex(/^[^\\/]+$/),
-            temporary: z.literal(true),
-            width: z.number().int().positive().optional(),
-        })
-        .strict()
-        .superRefine((chunk, context) => {
-            if (chunk.contentPath !== `/api/chat/runs/${chunk.runId}/image`) {
-                context.addIssue({
-                    code: z.ZodIssueCode.custom,
-                    message: 'contentPath must belong to runId.',
-                    path: ['contentPath'],
-                })
-            }
-        }),
+    imageResultReadyChunkSchema,
     strictObject({
         type: z.literal('text-start'),
         partId: z.string().min(1),
@@ -630,6 +628,14 @@ const chatStreamEnvelopeBaseSchema = z
     .strict()
 
 export const chatStreamEventEnvelopeSchema = chatStreamEnvelopeBaseSchema.superRefine((envelope, context) => {
+    if (envelope.payload.type === 'image-result-ready' && envelope.payload.runId !== envelope.runId) {
+        context.addIssue({
+            code: 'custom',
+            message: 'Image result must belong to the envelope run.',
+            path: ['payload', 'runId'],
+        })
+    }
+
     if (envelope.terminal === true && envelope.eventKind !== 'terminal') {
         context.addIssue({
             code: z.ZodIssueCode.custom,

@@ -33,6 +33,7 @@ export interface GeneralReActPhaseModelOptions {
 }
 
 export interface GeneralReActRunContext {
+    readonly imageGenerationRequest: { attempted: boolean }
     readonly clock: GeneralReActClock
     readonly createPhaseModel: (options: GeneralReActPhaseModelOptions) => BaseChatModel
     readonly executionContext: ResolvedChatExecutionContext
@@ -48,7 +49,11 @@ export interface GeneralReActRunContext {
     readonly toolDefinitionMap: ReadonlyMap<string, ChatToolDefinition>
 }
 
-export type GeneralReActRunContextInput = Omit<GeneralReActRunContext, 'toolFingerprintAdmission' | 'trustedUserUrls'> & {
+export type GeneralReActRunContextInput = Omit<
+    GeneralReActRunContext,
+    'imageGenerationRequest' | 'toolFingerprintAdmission' | 'trustedUserUrls'
+> & {
+    imageGenerationRequest?: { attempted: boolean }
     toolFingerprintAdmission?: ToolFingerprintAdmissionContract
     trustedUserUrls?: readonly string[]
 }
@@ -59,6 +64,9 @@ function functionSchema<T extends (...args: never[]) => unknown>() {
 
 export const generalReActRunContextSchema = z
     .object({
+        imageGenerationRequest: z.custom<{ attempted: boolean }>(
+            value => typeof value === 'object' && value !== null && 'attempted' in value && typeof value.attempted === 'boolean'
+        ),
         clock: z
             .object({
                 now: functionSchema<() => number>(),
@@ -112,6 +120,7 @@ export function createGeneralReActRunContext(input: GeneralReActRunContextInput)
     return Object.freeze(
         generalReActRunContextSchema.parse({
             ...input,
+            imageGenerationRequest: input.imageGenerationRequest ?? { attempted: false },
             hasPublishedPublicText: input.hasPublishedPublicText ?? (() => false),
             toolFingerprintAdmission: input.toolFingerprintAdmission ?? new ToolFingerprintAdmission(),
             trustedUserUrls: input.trustedUserUrls ?? [],

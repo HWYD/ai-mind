@@ -30,6 +30,62 @@ function envelope(sequence: number, payload: StreamEventEnvelopeDto['payload']):
 }
 
 describe('completed-assistant-message-accumulator', () => {
+    const image = {
+        type: 'image-result-ready' as const,
+        partId: 'image-result-run_1',
+        runId: 'run_1',
+        contentPath: '/api/chat/runs/run_1/image',
+        expiresAt: '2026-12-13T10:10:00.000Z',
+        suggestedFileName: 'ai-mind-image-run_1.png',
+        temporary: true as const,
+    }
+
+    it('persists and deduplicates only the parent run public image reference with final text', () => {
+        const accumulator = new CompletedAssistantMessageAccumulator(accumulatorInput)
+        accumulator.appendEnvelope(envelope(1, image))
+        accumulator.appendEnvelope(envelope(2, image))
+        accumulator.appendEnvelope(envelope(3, { type: 'text-start', partId: 'answer' }))
+        accumulator.appendEnvelope(envelope(4, { type: 'text-delta', partId: 'answer', delta: '图片已生成。' }))
+        accumulator.appendEnvelope(envelope(5, { type: 'text-end', partId: 'answer' }))
+        const { partId, type: _type, ...metadata } = image
+
+        expect(accumulator.createCandidate().parts).toEqual([
+            { id: 'answer', type: 'text', text: '图片已生成。', format: 'markdown' },
+            { ...metadata, id: partId, type: 'image-result' },
+        ])
+    })
+
+    it('rejects image-only completion, mismatched parent identity and unsafe image metadata', () => {
+        const accumulator = new CompletedAssistantMessageAccumulator(accumulatorInput)
+        accumulator.appendEnvelope(envelope(1, image))
+        expect(() => accumulator.createCandidate()).toThrow()
+        const { partId, type: _type, ...metadata } = image
+        const resultPart = { ...metadata, id: partId, type: 'image-result' }
+
+        for (const patch of [
+            { providerUrl: 'https://example.com/private' },
+            { contentPath: '/api/chat/runs/other/image' },
+            { suggestedFileName: '../private.png' },
+            { expiresAt: 'invalid' },
+            { runId: 'other', contentPath: '/api/chat/runs/other/image' },
+        ]) {
+            expect(() =>
+                createCompletedAssistantMessageCandidate({
+                    ...baseInput,
+                    terminalSequence: 2,
+                    parts: [...baseInput.parts, { ...resultPart, ...patch }],
+                })
+            ).toThrow()
+        }
+        expect(() =>
+            createCompletedAssistantMessageCandidate({
+                ...baseInput,
+                terminalSequence: 2,
+                parts: [...baseInput.parts, resultPart, resultPart],
+            })
+        ).toThrow()
+    })
+
     it('accumulates interleaved projected text events in first-part order and ignores non-text public events', () => {
         const accumulator = new CompletedAssistantMessageAccumulator(accumulatorInput)
         const payloads: StreamEventEnvelopeDto['payload'][] = [

@@ -31,6 +31,8 @@ import {
     RetryPermitPool,
 } from './general-react-agent'
 import { generalReActExecutionGate, type GeneralReActExecutionPermit } from './general-react-agent/execution-gate'
+import { ImageGenerationRunRepository } from './image-generation-agent/image-generation-run-repository'
+import { ImageToolExecution } from './image-generation-agent/image-tool-execution'
 import { logSkillRuntime, normalizeKnownRuntimeError, throwIfAborted } from './stream-errors'
 import type { ChatSession, PreparedGeneralChatContext, ResolvedChatExecutionContext, WriteChunk } from './types'
 import { buildUserMemoryContextMessages, processCompletedTurnForMemory, userMemoryService } from './user-memory'
@@ -618,7 +620,31 @@ export class ChatOrchestrator {
         const runContext = createGeneralReActRunContext({
             clock: { now: () => Date.now() },
             createPhaseModel: session.createPhaseModel,
-            executionContext: this.context,
+            executionContext: {
+                ...this.context,
+                imageGeneration: {
+                    currentUserText: getLastUserMessageText(this.request),
+                    generate: (input, options) => {
+                        const runId = this.context.streamRecovery?.runId
+                        if (runId) {
+                            this.deferCleanup?.(() =>
+                                new ImageGenerationRunRepository()
+                                    .markFailed({
+                                        failureCode: 'IMAGE_PARENT_RUN_NOT_COMPLETED',
+                                        publicFailureMessage: '本轮回答未成功完成，图片未交付。',
+                                        runId,
+                                    })
+                                    .then(() => undefined)
+                            )
+                        }
+                        return new ImageToolExecution().generate(input, {
+                            assistantMessageId: this.assistantMessageId,
+                            context: this.context,
+                            signal: options.signal,
+                        })
+                    },
+                },
+            },
             isTransportClosed: this.isClosed,
             normalizeModelError: session.modelHandle.normalizeError,
             publishChunk: async chunk => {

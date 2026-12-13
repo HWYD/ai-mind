@@ -22,6 +22,46 @@ function getAssistantMessage(state: StreamMessageState) {
 }
 
 describe('stream-message-reducer', () => {
+    const imageResultChunk: ChatStreamChunk = {
+        type: 'image-result-ready',
+        partId: 'image-result-chat-run',
+        runId: 'chat-run',
+        contentPath: '/api/chat/runs/chat-run/image',
+        expiresAt: '2026-12-13T10:10:00.000Z',
+        suggestedFileName: 'ai-mind-image-chat-run.png',
+        temporary: true,
+    }
+
+    it('holds a generated image outside the message until parent completion and deduplicates replay', () => {
+        const pending = reduceChunks([{ type: 'start', messageId: 'assistant-image-tool' }, imageResultChunk, imageResultChunk])
+        expect(getAssistantMessage(pending)?.parts.some(part => part.type === 'image-result')).toBe(false)
+        expect(pending.pendingImageResults).toHaveLength(1)
+
+        const completed = reduceStreamChunk(pending, { type: 'finish' }, 'completed').state
+        expect(getAssistantMessage(completed)?.parts.filter(part => part.type === 'image-result')).toHaveLength(1)
+        expect(completed.pendingImageResults).toEqual([])
+    })
+
+    it.each(['cancelled', 'failed'] as const)('discards the pending image on %s without exposing a preview', status => {
+        const pending = reduceChunks([{ type: 'start', messageId: 'assistant-image-tool' }, imageResultChunk])
+        const terminal = reduceStreamChunk(pending, { type: 'finish' }, status).state
+        expect(terminal.messages.flatMap(message => message.parts).some(part => part.type === 'image-result')).toBe(false)
+        expect(terminal.pendingImageResults).toEqual([])
+    })
+
+    it('clears pending image references on a runtime error', () => {
+        const pending = reduceChunks([{ type: 'start', messageId: 'assistant-image-tool' }, imageResultChunk])
+        const failed = reduceStreamChunk(pending, {
+            type: 'error',
+            scope: 'runtime',
+            errorCode: 'MODEL_PROVIDER_UNAVAILABLE',
+            message: '请求失败。',
+            retryable: false,
+        })
+        expect(failed.fatalError).toBe('请求失败。')
+        expect(failed.state.pendingImageResults).toEqual([])
+    })
+
     it('keeps an Agent text part identity stable while resolving pending text to a final answer', () => {
         const state = reduceChunks([
             { type: 'start', messageId: 'assistant-agent-text' },

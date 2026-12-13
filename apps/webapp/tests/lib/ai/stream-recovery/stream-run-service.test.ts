@@ -167,6 +167,17 @@ describe('stream-run-service', () => {
         service = new StreamRunService(fake as never)
     })
 
+    it('replays an existing request without creating a run when no original request exists', async () => {
+        await expect(
+            service.replayExistingRequest({ idempotencyKey: 'missing', kind: 'chat', ownerSessionHash, request: {}, now })
+        ).resolves.toBeNull()
+        expect(fake.runs.size).toBe(0)
+        const input = { idempotencyKey: 'existing', kind: 'chat' as const, ownerSessionHash, request: {}, now }
+        await service.createOrReuseRun(input)
+        await expect(service.replayExistingRequest(input)).resolves.toMatchObject({ type: 'replay' })
+        expect(fake.runs.size).toBe(1)
+    })
+
     it('creates one StreamRequest and StreamRun for a new idempotency key', async () => {
         const result = await service.createOrReuseRun({
             idempotencyKey: ' request-key-1 ',

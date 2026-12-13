@@ -13,8 +13,9 @@ import {
 } from '@/lib/ai/runtime/general-react-agent/agent-state'
 import { createGeneralReActToolFingerprint } from '@/lib/ai/runtime/general-react-agent/middleware/run-policy-middleware'
 import { GENERAL_REACT_RUNTIME_DEFAULTS } from '@/lib/ai/runtime/general-react-agent/runtime-config'
-import { executeToolCall, normalizeAndValidateToolCall } from '@/lib/ai/runtime/tool-runtime'
+import { executeToolCall, normalizeAndValidateToolCall, type ToolExecutionFailureCategory } from '@/lib/ai/runtime/tool-runtime'
 import { type ChatToolDefinition, toolSupportsRuntimeScope } from '@/lib/ai/tools'
+import { hasExplicitImageGenerationIntent } from '@/lib/ai/tools/generate-image-tool'
 import { assertOutboundDataAllowed, OutboundSecretDeniedError } from '@/lib/ai/tools/web/outbound-secret-guard'
 import { assertNoForbiddenWebUrlInText, canonicalizePublicWebUrl, WebAccessPolicyError } from '@/lib/ai/tools/web/web-access-policy'
 import { resolveOutboundKnownSecrets } from '@/lib/ai/tools/web/web-provider-config'
@@ -34,6 +35,19 @@ export type GeneralReActToolCommandUpdate = GeneralReActAgentStateUpdate & {
     messages?: ToolMessage[]
 }
 
+type ReadUrlIssueReason =
+    | Exclude<GeneralReActObservationStatus, 'success'>
+    | ToolExecutionFailureCategory
+    | WebAccessPolicyError['code']
+    | OutboundSecretDeniedError['code']
+    | 'tool_call_limit'
+    | 'observation_limit'
+
+function logReadUrlIssue(context: GeneralReActRunContext, reason: ReadUrlIssueReason) {
+    // eslint-disable-next-line no-console
+    console.info('[general-react] read-url issue', { reason, runId: context.executionContext.streamRecovery?.runId, toolName: 'read-url' })
+}
+
 export async function executeGeneralReActToolCall(input: {
     context: GeneralReActRunContext
     state: GeneralReActAgentState
@@ -48,6 +62,7 @@ export async function executeGeneralReActToolCall(input: {
             content: '本次工具调用已达到运行预算上限。',
             definition,
             context: input.context,
+            diagnosticReason: admission?.blockedReason ?? undefined,
             status: 'budget_blocked',
             toolName: input.toolCall.name,
         })
@@ -82,6 +97,22 @@ export async function executeGeneralReActToolCall(input: {
         })
     }
 
+    if (validation.toolCall.name === 'generate_image') {
+        const alreadyAttempted = input.context.imageGenerationRequest.attempted
+        input.context.imageGenerationRequest.attempted = true
+        if (alreadyAttempted || !hasExplicitImageGenerationIntent(input.context.executionContext.imageGeneration?.currentUserText ?? '')) {
+            return await rejectedObservationCommand({
+                callId,
+                content: alreadyAttempted ? '本轮已申请过生图，不能再次申请。' : '当前用户未明确授权生图，请先澄清需求。',
+                definition,
+                context: input.context,
+                ordinal: admission.ordinal,
+                status: alreadyAttempted ? 'duplicate' : 'denied',
+                toolName: input.toolCall.name,
+            })
+        }
+    }
+
     let validatedToolCall = validation.toolCall
     try {
         validatedToolCall = enforceToolInputPoliciesBeforeFingerprint(validatedToolCall, definition)
@@ -92,6 +123,7 @@ export async function executeGeneralReActToolCall(input: {
                 content: error instanceof OutboundSecretDeniedError ? '请求包含禁止外发的凭据。' : '请求不符合安全访问规则。',
                 definition,
                 context: input.context,
+                diagnosticReason: error.code,
                 ordinal: admission.ordinal,
                 status: 'denied',
                 toolName: input.toolCall.name,
@@ -136,6 +168,9 @@ export async function executeGeneralReActToolCall(input: {
     )
 
     const status = toObservationStatus(result.success, result.failureCategory)
+    if (status !== 'success' && validatedToolCall.name === 'read-url') {
+        logReadUrlIssue(input.context, result.failureCategory ?? status)
+    }
     const modelContent = result.output.slice(0, admission.observationCharAllowance)
     const truncated = modelContent.length < result.output.length
     const sources = result.success ? createSourceRecords(validatedToolCall.name, result.rawResult) : []
@@ -200,7 +235,10 @@ export function createGeneralReActToolRuntimeMiddleware() {
 
 function enforceToolInputPoliciesBeforeFingerprint(toolCall: ToolCall, definition: ChatToolDefinition): ToolCall {
     const knownSecrets = resolveOutboundKnownSecrets()
-    if (definition.executionPolicy.kind === 'standard-tool' && definition.executionPolicy.profile === 'remote-readonly') {
+    if (
+        definition.executionPolicy.kind === 'standard-tool' &&
+        (definition.executionPolicy.profile === 'remote-readonly' || definition.executionPolicy.profile === 'artifact-generation')
+    ) {
         assertOutboundDataAllowed(JSON.stringify(toolCall.args ?? {}), { knownSecrets })
     }
 
@@ -260,12 +298,17 @@ async function rejectedObservationCommand(
     input: Parameters<typeof observationCommand>[0] & {
         context: GeneralReActRunContext
         definition?: ReturnType<GeneralReActRunContext['toolDefinitionMap']['get']>
+        diagnosticReason?: ReadUrlIssueReason
     }
 ): Promise<Command<unknown, GeneralReActToolCommandUpdate>> {
     const isPublicTool =
         Boolean(input.definition) &&
         toolSupportsRuntimeScope(input.definition!, 'general-react-agent') &&
         input.definition!.executionPolicy.kind === 'standard-tool'
+    const isReadUrl = isPublicTool && input.toolName === 'read-url'
+    if (input.toolName === 'read-url') {
+        logReadUrlIssue(input.context, input.diagnosticReason ?? input.status)
+    }
     let displayConfig: { action?: string; title?: string } | undefined
     if (isPublicTool) {
         try {
@@ -289,16 +332,27 @@ async function rejectedObservationCommand(
             : { title: '工具请求' }),
         input: '',
     })
-    await input.context.publishChunk({
-        type: 'error',
-        scope: 'tool',
-        errorCode: 'TOOL_EXECUTION_FAILED',
-        retryable: false,
-        message: '工具请求未执行。',
-        stage: 'tool-execution',
-        partId,
-        toolName: isPublicTool ? input.toolName : 'tool-request',
-    })
+    if (isReadUrl && input.status === 'duplicate') {
+        await input.context.publishChunk({
+            action: 'read-skipped-duplicate',
+            input: '',
+            output: '已跳过重复读取',
+            partId,
+            toolName: 'read-url',
+            type: 'tool-end',
+        })
+    } else {
+        await input.context.publishChunk({
+            type: 'error',
+            scope: 'tool',
+            errorCode: 'TOOL_EXECUTION_FAILED',
+            retryable: false,
+            message: '工具请求未执行。',
+            stage: 'tool-execution',
+            partId,
+            toolName: isPublicTool ? input.toolName : 'tool-request',
+        })
+    }
 
     return observationCommand(input)
 }

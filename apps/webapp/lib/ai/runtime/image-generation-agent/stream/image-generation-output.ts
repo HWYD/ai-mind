@@ -1,4 +1,5 @@
 import type { WriteChunk } from '@ai-mind/stream-core'
+import type { ImageResultReadyChunk } from '@ai-mind/stream-core/protocol'
 
 import type { PublicImageBriefSummary } from '../contract/image-generation-contracts'
 
@@ -87,18 +88,15 @@ export function writeImageBrief(write: WriteChunk, input: { runId: string; summa
     })
 }
 
-export function writeImageResultReady(
-    write: WriteChunk,
-    input: {
-        expiresAt: Date
-        height?: number
-        mimeType?: 'image/jpeg' | 'image/png' | 'image/webp'
-        runId: string
-        suggestedFileName: string
-        width?: number
-    }
-): void {
-    write({
+export function createImageResultReadyChunk(input: {
+    expiresAt: Date
+    height?: number
+    mimeType?: 'image/jpeg' | 'image/png' | 'image/webp'
+    runId: string
+    suggestedFileName: string
+    width?: number
+}): ImageResultReadyChunk {
+    return {
         type: 'image-result-ready',
         partId: createPartId(),
         runId: input.runId,
@@ -109,7 +107,7 @@ export function writeImageResultReady(
         suggestedFileName: input.suggestedFileName,
         temporary: true,
         width: input.width,
-    })
+    }
 }
 
 export function writeImageWorkflowEnd(

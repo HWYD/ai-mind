@@ -449,6 +449,20 @@ describe('GeneralAgentTracePanel', () => {
         expect(row.querySelectorAll('svg')).toHaveLength(1)
     })
 
+    it('shows a skipped duplicate read as neutral and does not count it as a page read', () => {
+        render(
+            <GeneralAgentTracePanel
+                finalAnswerStarted
+                parts={[createToolPart({ action: 'read-skipped-duplicate', title: '读取页面', toolName: 'read-url' })]}
+                run={{ ...completedRun, finalizationMode: 'constrained' }}
+            />
+        )
+
+        expect(screen.getByText('已跳过重复读取')).toBeTruthy()
+        expect(screen.getByTestId('general-agent-trace-row').className).not.toContain('text-destructive')
+        expect(screen.queryByText(/已读取 \d+ 个页面/)).toBeNull()
+    })
+
     it('renders selected Skill inside the trace with the canonical loading copy', () => {
         render(
             <GeneralAgentTracePanel

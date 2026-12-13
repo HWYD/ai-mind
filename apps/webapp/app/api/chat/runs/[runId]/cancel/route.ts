@@ -49,7 +49,7 @@ function mapCancelError(error: StreamExecutionCoordinatorError) {
     )
 }
 
-export async function POST(request: NextRequest, context: { params: { runId: string } | Promise<{ runId: string }> }) {
+export async function POST(request: NextRequest, context: { params: Promise<{ runId: string }> }) {
     try {
         const params = await context.params
         const runId = params.runId

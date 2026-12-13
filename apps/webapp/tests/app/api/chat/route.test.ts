@@ -34,6 +34,8 @@ vi.mock('@/lib/ai/chat-service', () => ({
 vi.mock('@/lib/ai/runtime/image-generation-agent/image-generation-run-repository', () => ({
     ImageGenerationRunRepository: class ImageGenerationRunRepositoryMock {
         createActiveRun = createActiveImageRunMock
+        getPendingAdmissionLease = vi.fn(async () => new Date(Date.now() + 60_000))
+        markFailed = vi.fn(async () => undefined)
     },
     ImageGenerationRunRepositoryError: ImageGenerationRunRepositoryErrorMock,
 }))
@@ -75,7 +77,7 @@ vi.mock('@/lib/ai/rate-limit', () => ({
         imageDailyLimitPerIp: 10,
         imageDailyLimitPerSession: 3,
     }),
-    MemoryRateLimitStore: class MemoryRateLimitStoreMock {
+    RedisRateLimitStore: class RedisRateLimitStoreMock {
         checkAndIncrement = rateLimitCheckAndIncrementMock
         rollback = rateLimitRollbackMock
     },
@@ -645,6 +647,7 @@ describe('POST /api/chat', () => {
     it('returns a localized 429 rate-limit response without touching conversation activity', async () => {
         rateLimitCheckAndIncrementMock.mockReturnValueOnce({
             allowed: false,
+            status: 'denied',
             limitKey: 'session',
             limitValue: 2,
         })
@@ -661,7 +664,7 @@ describe('POST /api/chat', () => {
         const body = await response.json()
 
         expect(response.status).toBe(429)
-        expect(body).toEqual({
+        expect(body).toMatchObject({
             code: 'MODEL_PROVIDER_RATE_LIMITED',
             error: '聊天请求已达到当前会话的当日上限（2 次）。',
             limitKey: 'session',
@@ -673,6 +676,7 @@ describe('POST /api/chat', () => {
     it('returns a dedicated image quota message for a limited /image request', async () => {
         rateLimitCheckAndIncrementMock.mockReturnValueOnce({
             allowed: false,
+            status: 'denied',
             limitKey: 'session',
             limitValue: 3,
         })
@@ -696,16 +700,34 @@ describe('POST /api/chat', () => {
         const body = await response.json()
 
         expect(response.status).toBe(429)
-        expect(body).toEqual({
-            code: 'MODEL_PROVIDER_RATE_LIMITED',
+        expect(body).toMatchObject({
+            code: 'IMAGE_QUOTA_EXCEEDED',
             error: '今日生图次数已用完（3 次）。',
             limitKey: 'session',
         })
         expect(streamImageMock).not.toHaveBeenCalled()
-        expect(createActiveImageRunMock).not.toHaveBeenCalled()
+        expect(createActiveImageRunMock).toHaveBeenCalledTimes(1)
     })
 
-    it('rolls back the reserved image quota when the active-session lease conflicts', async () => {
+    it.each([
+        [Object.assign(new Error('cancelled'), { name: 'AbortError' }), 499, 'cancelled'],
+        [new Error('admission repository unavailable'), 500, 'failed'],
+    ])('terminalizes an image parent when admission throws %s', async (error, expectedStatus, status) => {
+        rateLimitCheckAndIncrementMock.mockRejectedValueOnce(error)
+        const response = await POST(
+            createPostRequest(
+                createUserPayload({
+                    messages: [{ role: 'user', parts: [{ type: 'text', format: 'markdown', text: '/image 一只猫' }] }],
+                })
+            )
+        )
+        expect(response.status).toBe(expectedStatus)
+        expect(projectLifecycleMock).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-route-test', status }))
+        expect(streamImageMock).not.toHaveBeenCalled()
+        expect(rateLimitRollbackMock).not.toHaveBeenCalled()
+    })
+
+    it('does not charge image quota when the active-session lease conflicts', async () => {
         rateLimitCheckAndIncrementMock.mockReturnValueOnce({ allowed: true })
         createActiveImageRunMock.mockRejectedValueOnce(
             new ImageGenerationRunRepositoryErrorMock('IMAGE_GENERATION_ALREADY_ACTIVE', 'active image run')
@@ -730,10 +752,7 @@ describe('POST /api/chat', () => {
         )
 
         expect(response.status).toBe(409)
-        expect(rateLimitRollbackMock).toHaveBeenCalledWith({
-            ip: '127.0.0.1',
-            routeType: 'image',
-            sessionId: 'test-session',
-        })
+        expect(rateLimitCheckAndIncrementMock).not.toHaveBeenCalled()
+        expect(rateLimitRollbackMock).not.toHaveBeenCalled()
     })
 })

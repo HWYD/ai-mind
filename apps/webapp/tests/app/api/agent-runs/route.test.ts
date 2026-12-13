@@ -102,7 +102,7 @@ describe('AgentRun API routes', () => {
         })
 
         const response = await GET(new NextRequest('http://localhost:3000/api/agent-runs/run-test'), {
-            params: { runId: 'run-test' },
+            params: Promise.resolve({ runId: 'run-test' }),
         })
         const body = await response.json()
 
@@ -230,7 +230,7 @@ describe('AgentRun API routes', () => {
         serviceMocks.beginResume.mockRejectedValueOnce(new AgentRunServiceError('AGENT_INTERRUPT_NOT_PENDING', '当前审核点已经被处理。'))
 
         const response = await POST(createJsonRequest({ decision: { type: 'approve' }, interruptId: 'interrupt-test' }), {
-            params: { runId: 'run-test' },
+            params: Promise.resolve({ runId: 'run-test' }),
         })
         const body = await response.json()
 
@@ -255,7 +255,7 @@ describe('AgentRun API routes', () => {
         serviceMocks.beginResume.mockRejectedValueOnce(new AgentRunServiceError(code, 'resume rejected'))
 
         const response = await POST(createJsonRequest({ decision: { type: 'approve' }, interruptId: 'interrupt-test' }), {
-            params: { runId: 'run-test' },
+            params: Promise.resolve({ runId: 'run-test' }),
         })
         const body = await response.json()
 

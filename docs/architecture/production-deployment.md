@@ -20,7 +20,7 @@ v0.6.3 的生产目标包含四个服务，尚未完成线上验收。
 - `webapp`
 - `project-assistant-service`
 - `postgres`
-- `redis`（仅用于普通聊天短期补流）
+- `redis`（普通聊天短期补流与每日次数限流）
 
 v0.4.6 起，生产 `postgres` 必须使用 PostgreSQL 16 + `pgvector` 能力镜像。不能回退到普通 `postgres:16-bookworm`，否则 UserMemory semantic retrieval 的 `PostgresStore` vector setup 会失败。
 
@@ -87,10 +87,18 @@ repo deploy/env/*.production.env.example    -> server /srv/ai-mind/env/*.product
 ## v0.6.3 Redis 与首次升级
 
 - 开发用 `compose.dev.yml`，完整镜像验收用 `compose.local.yml`，生产只用 `compose.production.yml`。三者共用 `redis/redis.conf`。只同步上面列出的生产资产，不上传开发 ACL，不用目录镜像删除服务器文件。
-- 在仓库外的 `webapp.production.env` 设置唯一一行 `REDIS_URL=redis://ai-mind-webapp:<64位小写十六进制随机密码>@redis:6379/0`，实际值不加引号。生产脚本在服务器创建独立的 `env/redis-health.secret` 和只含密码散列的 `redis/users.production.acl`。健康账号仅能 PING，应用账号限于指定命令和 `runtime-event:v1:*`。不要上传生成文件、打印完整 Compose 配置或在命令参数中传入密码。
+- 在仓库外的 `webapp.production.env` 设置唯一一行 `REDIS_URL=redis://ai-mind-webapp:<64位小写十六进制随机密码>@redis:6379/0`，实际值不加引号。生产脚本在服务器创建独立的 `env/redis-health.secret` 和只含密码散列的 `redis/users.production.acl`。健康账号仅能 PING，应用账号限于指定命令以及 `runtime-event:v1:*`、`rate-limit:v1:*`。不要上传生成文件、打印完整 Compose 配置或在命令参数中传入密码。
 - Redis 只连接与 Webapp 共用的 `internal` 网络，不映射端口。容器限额 256 MiB，Redis 限额 128 MiB、noeviction、关闭 RDB/AOF，`/data` 为 tmpfs。重建后补流数据丢失，完整回答由 PostgreSQL 保存。运行时 Webapp 不依赖 Redis 健康，发布须通过 Redis 健康、内存、内网及应用权限检查。
 - 两条发布路径都通过 `scripts/ops/publish-redis.ps1` 按锁定的 Redis 7.2.16-bookworm 索引摘要检查本地 linux/amd64 镜像。命中时直接复用，缺失或无法确认平台时先拉取，再推送至 TCR。发布端需支持 `docker push --platform`，服务器 Compose 需支持 `up --wait`。使用 TCR 返回的摘要，保留上游镜像许可。应用 tag 不决定 Redis 镜像。
 - 首次升级前先完成 PostgreSQL 备份和恢复验证。用隔离环境演练两条路径、Redis 断开时的实时回答和恢复后的新会话补流。
+
+## v0.6.4 Redis 每日次数限流
+
+普通聊天和 Tasklist 继续共用 `shared` 计数，图片入口和 `generate_image` 共用 `image` 计数，配额值及现有环境变量沿用。窗口在北京时间 00:00 切换，三类 Key 使用相同绝对过期时间。Redis 重启会清空配额。
+
+限流使用现有连接的 250ms 建连和 100ms 命令预算。开启限流时，新扣减必须得到明确成功结果，Redis 不可用、超时或 OOM 返回 503，聊天中的生图申请返回安全不可用结果。已有受理和读取继续执行，普通聊天补流仍可降级为实时投递。显式配置 `AI_MIND_RATE_LIMIT_ENABLED=off` 时跳过扣减。
+
+两条正式发布链路继续调用 `redis-production.sh prepare/start/verify`。应用 ACL 新增 `rate-limit:v1:*` 以及 `EVAL`、`TYPE`、`GET`、`MSET`、`TIME`，复用 `PEXPIREAT`，保留既有 Stream 权限。`verify` 使用短期探针执行脚本写入、双计数读取和过期设置，并验证外部 Key（含 Lua 访问）及管理命令被拒绝。ACL 变化触发现有 Redis 重建流程，升级时计数及短期补流数据会丢失。
 
 ## Current Topology
 

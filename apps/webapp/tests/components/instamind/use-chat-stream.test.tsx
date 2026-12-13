@@ -461,7 +461,18 @@ describe('useChatStream', () => {
                             id: assistantMessageId,
                             role: 'assistant',
                             createdAt: '2026-10-01T12:00:00.000Z',
-                            parts: [{ id: 'answer', type: 'text', format: 'markdown', text: '已经收到的前半句和补齐的后半句' }],
+                            parts: [
+                                { id: 'answer', type: 'text', format: 'markdown', text: '已经收到的前半句和补齐的后半句' },
+                                {
+                                    id: `image-result-${runId}`,
+                                    type: 'image-result',
+                                    runId,
+                                    contentPath: `/api/chat/runs/${runId}/image`,
+                                    expiresAt: '2026-10-01T12:10:00.000Z',
+                                    suggestedFileName: `ai-mind-image-${runId}.png`,
+                                    temporary: true,
+                                },
+                            ],
                         },
                     },
                     runId,
@@ -482,7 +493,10 @@ describe('useChatStream', () => {
         expect(assistantMessages[0]).toMatchObject({
             id: assistantMessageId,
             status: 'completed',
-            parts: [{ type: 'text', text: '已经收到的前半句和补齐的后半句' }],
+            parts: [
+                { type: 'text', text: '已经收到的前半句和补齐的后半句' },
+                { type: 'image-result', runId, contentPath: `/api/chat/runs/${runId}/image` },
+            ],
         })
         expect(result.current.streamRecoveryStatus).toBe('terminal')
         expect(result.current.streamCompletionRevision).toBe(1)

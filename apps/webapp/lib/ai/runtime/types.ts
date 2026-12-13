@@ -5,11 +5,14 @@ import type { BaseMessage, ToolCall, ToolMessage } from '@langchain/core/message
 import type { AiMindChatModelHandle, ResolvedModelSelection } from '@/lib/ai/model-provider'
 import type { SkillDefinition } from '@/lib/ai/skills'
 import type { ChatToolDefinition } from '@/lib/ai/tools'
+import type { ImageGenerationToolContext } from '@/lib/ai/tools/generate-image-tool'
 import type { ChatRequest } from '@/lib/ai/types/chat'
 
 import type { GeneralReActPhaseModelOptions } from './general-react-agent/agent-context'
 
 export interface ChatExecutionContext {
+    clientIp?: string
+    imageGeneration?: ImageGenerationToolContext
     preFinalizationDeadlineAtMs?: number
     sessionId?: string
     setCookie?: string | null
