@@ -126,6 +126,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
         readOnlyCacheMessage: threadReadOnlyCacheMessage,
         threadMemoryStatusHint,
         streamCompletionRevision,
+        turnSettlementRevision,
         acceptedTurnRevision,
         shouldPositionAcceptedTurn,
         pendingInterrupt,
@@ -420,6 +421,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                 onProjectLinkCopyFailed={handleProjectLinkCopyFailed}
                 onSelectConversation={handleSelectConversation}
                 onToggleCollapsed={() => setSidebarCollapsed(current => !current)}
+                turnSettlementRevision={turnSettlementRevision}
             />
 
             <div
@@ -438,6 +440,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                     onProjectLinkCopyFailed={handleProjectLinkCopyFailed}
                     onSelectConversation={handleSelectConversation}
                     selectedConversationTitle={selectedConversationTitle}
+                    turnSettlementRevision={turnSettlementRevision}
                 />
                 <div className="relative min-h-0 flex-1">
                     <div

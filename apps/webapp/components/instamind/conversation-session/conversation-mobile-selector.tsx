@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { cn } from '@/lib/utils'
 
 import { ConversationRowActions } from './conversation-row-actions'
+import { DailyUsagePopover } from './daily-usage-popover'
 import { ProjectLinkMenu, VisitorAvatar } from './project-link-menu'
 import { truncateConversationTitle } from './truncate-conversation-title'
 import type { ConversationListItem as ConversationListItemValue } from './types'
@@ -28,6 +29,7 @@ interface ConversationMobileSelectorProps {
     onProjectLinkCopyFailed?: () => void
     onSelectConversation: (conversationId: string) => Promise<boolean> | boolean
     selectedConversationTitle: string
+    turnSettlementRevision?: number
 }
 
 export function ConversationMobileSelector({
@@ -42,6 +44,7 @@ export function ConversationMobileSelector({
     onProjectLinkCopyFailed,
     onSelectConversation,
     selectedConversationTitle,
+    turnSettlementRevision,
 }: ConversationMobileSelectorProps) {
     const [open, setOpen] = useState(false)
     const recentConversations = conversations.filter(conversation => conversation.hasMessages)
@@ -167,7 +170,7 @@ export function ConversationMobileSelector({
                             </div>
                         </ScrollArea>
                     </div>
-                    <div data-slot="mobile-project-menu" className="mt-3 border-t border-sidebar-border pt-2">
+                    <div data-slot="mobile-project-menu" className="mt-3 flex items-center gap-1 border-t border-sidebar-border pt-2">
                         <ProjectLinkMenu
                             onProjectLinkCopied={() => {
                                 setOpen(false)
@@ -182,12 +185,13 @@ export function ConversationMobileSelector({
                                 type="button"
                                 variant="ghost"
                                 aria-label="打开访客菜单"
-                                className="h-10 w-full justify-start rounded-[10px] px-3 text-sm font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                                className="h-10 min-w-0 flex-1 justify-start rounded-[10px] px-3 text-sm font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                             >
                                 <VisitorAvatar />
                                 <span>访客用户</span>
                             </Button>
                         </ProjectLinkMenu>
+                        <DailyUsagePopover turnSettlementRevision={turnSettlementRevision} />
                     </div>
                 </SheetContent>
             </Sheet>

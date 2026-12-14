@@ -436,8 +436,6 @@ describe('AssistantMessage', () => {
 
         expect(placeholder?.querySelector('p')).toBeNull()
         expect(placeholder?.querySelector('.sr-only')?.textContent).toBe('正在生成图片')
-        expect(screen.getByText('生成结果')).toBeTruthy()
-        expect(screen.getByText('临时结果')).toBeTruthy()
         expect(screen.queryByText('正在思考')).toBeNull()
         expect(skeleton).toBeTruthy()
         expect(skeleton?.className).toContain('animate-none')

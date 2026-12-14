@@ -291,6 +291,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
     const [hydrationRetryToken, setHydrationRetryToken] = useState(0)
     const [streamRecoveryStatus, setStreamRecoveryStatus] = useState<StreamRecoveryStatus>('idle')
     const [streamCompletionRevision, setStreamCompletionRevision] = useState(0)
+    const [turnSettlementRevision, setTurnSettlementRevision] = useState(0)
     const [acceptedTurnRevision, setAcceptedTurnRevision] = useState(0)
     const [shouldPositionAcceptedTurn, setShouldPositionAcceptedTurn] = useState(false)
 
@@ -1157,6 +1158,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         } finally {
             // finish、error、abort 都会走 finally，再兜底 flush 一次，保证不会丢尾字符。
             textBuffer.flush()
+            setTurnSettlementRevision(current => current + 1)
 
             if (abortControllerRef.current === controller) {
                 abortControllerRef.current = null
@@ -1291,6 +1293,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
             throw resumeError
         } finally {
             textBuffer.flush()
+            setTurnSettlementRevision(current => current + 1)
 
             if (abortControllerRef.current === controller) {
                 abortControllerRef.current = null
@@ -1371,6 +1374,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         readOnlyCacheMessage,
         streamRecoveryStatus,
         streamCompletionRevision,
+        turnSettlementRevision,
         acceptedTurnRevision,
         shouldPositionAcceptedTurn,
         threadMemoryStatusHint,

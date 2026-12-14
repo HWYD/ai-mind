@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getRateLimitConfig } from '@/lib/ai/rate-limit/rate-limit-config'
 import { admitRateLimitScript, rollbackRateLimitScript } from '@/lib/ai/rate-limit/redis-rate-limit-scripts'
 import { beijingRateLimitWindow, RedisRateLimitStore } from '@/lib/ai/rate-limit/redis-rate-limit-store'
+import { createRedisRuntimeClient } from '@/lib/redis/redis-client'
 
 const redisUrl = process.env.REDIS_URL
 const createdKeys = new Set<string>()
@@ -69,6 +70,36 @@ describe.runIf(redisUrl)('RedisRateLimitStore real Redis contract', () => {
         expect(await client.pExpireTime(ipKey)).toBe(beijingRateLimitWindow().expiresAtMs)
     })
 
+    it('reports shared chat, tasklist and image deductions without changing counts or expiration', async () => {
+        const { input, store, ipKey, sessionKey, prefix, digest } = fixture()
+        const sharedPrefix = prefix.replace(/:image$/u, ':shared')
+        const otherSessionId = `${input.sessionId}-other`
+
+        for (const [routeType, sessionId] of [
+            ['chat', input.sessionId],
+            ['tasklist', input.sessionId],
+            ['image', input.sessionId],
+            ['image', otherSessionId],
+        ]) {
+            const currentPrefix = routeType === 'image' ? prefix : sharedPrefix
+            const admissionId = randomUUID()
+            createdKeys.add(`${currentPrefix}:admission:${digest(admissionId)}`)
+            createdKeys.add(`${currentPrefix}:ip:${digest(input.ip)}`)
+            createdKeys.add(`${currentPrefix}:session:${digest(sessionId)}`)
+            expect(await store.checkAndIncrement({ ...input, admissionId, routeType, sessionId })).toMatchObject({ status: 'admitted' })
+        }
+
+        const keys = [ipKey, sessionKey, `${sharedPrefix}:ip:${digest(input.ip)}`, `${sharedPrefix}:session:${digest(input.sessionId)}`]
+        const expiresAt = await Promise.all(keys.map(key => client.pExpireTime(key)))
+        expect(await store.readDailyUsage(input.ip, input.sessionId)).toEqual({
+            enabled: true,
+            chat: { limit: 100, remaining: 98 },
+            image: { limit: 3, remaining: 2 },
+        })
+        expect(await Promise.all(keys.map(key => client.get(key)))).toEqual(['2', '1', '2', '2'])
+        expect(await Promise.all(keys.map(key => client.pExpireTime(key)))).toEqual(expiresAt)
+    })
+
     it('deduplicates concurrent IDs and allows only the original token to roll back once', async () => {
         const { input, store, ipKey, sessionKey, prefix, digest } = fixture()
         const admissionKey = `${prefix}:admission:${digest(input.admissionId)}`
@@ -115,6 +146,20 @@ describe.runIf(redisUrl)('RedisRateLimitStore real Redis contract', () => {
         expect(await store.checkAndIncrement(input)).toEqual({ allowed: false, status: 'unavailable' })
         expect(await client.get(sessionKey)).toBeNull()
         expect(await client.get(admissionKey)).toBeNull()
+    })
+
+    it('rejects a corrupt counter without closing the shared runtime connection', async () => {
+        const { input, ipKey, sessionKey } = fixture()
+        await client.xAdd(ipKey, '*', { test: 'wrong-type' })
+        const runtime = createRedisRuntimeClient({ env: { REDIS_URL: redisUrl } })
+        const store = new RedisRateLimitStore(getRateLimitConfig({}), runtime)
+        try {
+            await expect(store.readDailyUsage(input.ip, input.sessionId)).rejects.toThrow('Unable to read a Redis quota count.')
+            expect(runtime.getStatus()).toEqual({ state: 'ready' })
+            expect(await client.get(sessionKey)).toBeNull()
+        } finally {
+            runtime.close()
+        }
     })
 
     it('rejects elapsed windows without writing and prevents old receipts changing new deductions', async () => {

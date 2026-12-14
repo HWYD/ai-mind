@@ -5,12 +5,37 @@ import { getSharedRedisRuntimeClient } from '@/lib/redis/redis-client'
 import type { RateLimitConfig } from './rate-limit-config'
 import type { RateLimitInput, RateLimitReceipt, RateLimitResult, RateLimitStore } from './rate-limit-store'
 import { admitRateLimitScript, rollbackRateLimitScript } from './redis-rate-limit-scripts'
+import type { DailyUsage } from './usage-contract'
+
+type RedisQuotaCommands = {
+    eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>
+    get(key: string): Promise<unknown>
+}
 
 type RedisRateLimitClient = {
-    withClient<T>(
-        operation: (client: { eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown> }) => Promise<T>,
-        options?: { reconnectIfUnavailable?: boolean }
-    ): Promise<T>
+    withClient<T>(operation: (client: RedisQuotaCommands) => Promise<T>, options?: { reconnectIfUnavailable?: boolean }): Promise<T>
+}
+
+function routeQuota(config: RateLimitConfig, routeType: string) {
+    if (routeType === 'image') return { scope: 'image', ip: config.imageDailyLimitPerIp, session: config.imageDailyLimitPerSession }
+    if (routeType === 'tasklist') {
+        return { scope: 'shared', ip: config.tasklistDailyLimitPerIp, session: config.tasklistDailyLimitPerSession }
+    }
+    return { scope: 'shared', ip: config.chatDailyLimitPerIp, session: config.chatDailyLimitPerSession }
+}
+
+function quotaKey(day: string, scope: string, kind: 'ip' | 'session' | 'admission', identity: string): string {
+    return `rate-limit:v1:${day}:${scope}:${kind}:${createHash('sha256').update(identity).digest('hex')}`
+}
+
+function parseQuotaCount(reply: PromiseSettledResult<unknown>): number {
+    if (reply.status === 'rejected') throw new Error('Unable to read a Redis quota count.')
+    const raw = reply.value
+    if (raw === null) return 0
+    if (typeof raw !== 'string' || !/^\d+$/u.test(raw)) throw new Error('Invalid Redis quota count.')
+    const count = Number(raw)
+    if (!Number.isSafeInteger(count)) throw new Error('Invalid Redis quota count.')
+    return count
 }
 
 export class RedisRateLimitStore implements RateLimitStore {
@@ -22,24 +47,17 @@ export class RedisRateLimitStore implements RateLimitStore {
     async checkAndIncrement(input: RateLimitInput): Promise<RateLimitResult> {
         if (!this.config.enabled) return { allowed: true, status: 'disabled' }
 
-        const limits =
-            input.routeType === 'image'
-                ? { ip: this.config.imageDailyLimitPerIp, session: this.config.imageDailyLimitPerSession }
-                : input.routeType === 'tasklist'
-                  ? { ip: this.config.tasklistDailyLimitPerIp, session: this.config.tasklistDailyLimitPerSession }
-                  : { ip: this.config.chatDailyLimitPerIp, session: this.config.chatDailyLimitPerSession }
-        const scope = input.routeType === 'image' ? 'image' : 'shared'
+        const limits = routeQuota(this.config, input.routeType)
         const token = randomUUID()
 
         // 仅脚本明确报告尚未写入的旧窗口才能重算，未知结果绝不重发。
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const window = beijingRateLimitWindow()
-            const prefix = `rate-limit:v1:${window.day}:${scope}`
             const receipt: RateLimitReceipt = {
-                admissionKey: `${prefix}:admission:${createHash('sha256').update(input.admissionId).digest('hex')}`,
+                admissionKey: quotaKey(window.day, limits.scope, 'admission', input.admissionId),
                 expiresAtMs: window.expiresAtMs,
-                ipKey: `${prefix}:ip:${createHash('sha256').update(input.ip).digest('hex')}`,
-                sessionKey: `${prefix}:session:${createHash('sha256').update(input.sessionId).digest('hex')}`,
+                ipKey: quotaKey(window.day, limits.scope, 'ip', input.ip),
+                sessionKey: quotaKey(window.day, limits.scope, 'session', input.sessionId),
                 token,
             }
 
@@ -70,6 +88,44 @@ export class RedisRateLimitStore implements RateLimitStore {
         }
 
         return { allowed: false, status: 'unavailable' }
+    }
+
+    async readDailyUsage(ip: string, sessionId?: string): Promise<DailyUsage> {
+        if (!this.config.enabled) return { enabled: false }
+
+        const chat = routeQuota(this.config, 'chat')
+        const image = routeQuota(this.config, 'image')
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            const { day, expiresAtMs } = beijingRateLimitWindow()
+            const [chatIp, chatSession, imageIp, imageSession] = await this.redis.withClient(
+                client =>
+                    // 计数类型异常只影响本次读取，不让共享连接因单条 GET 错误断开。
+                    Promise.allSettled([
+                        client.get(quotaKey(day, chat.scope, 'ip', ip)),
+                        sessionId ? client.get(quotaKey(day, chat.scope, 'session', sessionId)) : null,
+                        client.get(quotaKey(day, image.scope, 'ip', ip)),
+                        sessionId ? client.get(quotaKey(day, image.scope, 'session', sessionId)) : null,
+                    ]),
+                { reconnectIfUnavailable: true }
+            )
+
+            // GET 期间若跨过北京零点，改用新窗口重读。
+            if (Date.now() >= expiresAtMs) continue
+
+            return {
+                enabled: true,
+                chat: {
+                    limit: chat.session,
+                    remaining: Math.max(0, Math.min(chat.ip - parseQuotaCount(chatIp), chat.session - parseQuotaCount(chatSession))),
+                },
+                image: {
+                    limit: image.session,
+                    remaining: Math.max(0, Math.min(image.ip - parseQuotaCount(imageIp), image.session - parseQuotaCount(imageSession))),
+                },
+            }
+        }
+
+        throw new Error('Redis quota day changed during the read.')
     }
 
     async rollback(receipt: RateLimitReceipt): Promise<boolean> {

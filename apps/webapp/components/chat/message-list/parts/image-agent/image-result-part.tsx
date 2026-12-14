@@ -1,15 +1,12 @@
 'use client'
 
-import { Download, ImageIcon, ImageOff } from 'lucide-react'
+import { Download, ImageOff } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { readLocalImageResultCache, writeLocalImageResultCache } from '@/components/instamind/local-chat-persistence/store'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { AspectRatio } from '@/components/ui/aspect-ratio'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card'
 import type { ImageBriefPart, ImageResultPart as ImageResultPartModel } from '@/lib/ai/types/message'
 
 import { ImageGenerationPreviewPlaceholder } from './image-generation-preview-placeholder'
@@ -29,15 +26,7 @@ export function ImageGenerationLoadingResultCard({
     height?: number
     width?: number
 }) {
-    return (
-        <Card size="sm" className="mb-3 border-border/60 bg-card">
-            <ImageResultCardHeader cached={false} />
-            <CardContent>
-                <ImageGenerationPreviewPlaceholder aspectRatio={aspectRatio} className="mb-0" height={height} width={width} />
-            </CardContent>
-            <ImageResultCardFooter />
-        </Card>
-    )
+    return <ImageGenerationPreviewPlaceholder aspectRatio={aspectRatio} className="mb-3 max-w-lg" height={height} width={width} />
 }
 
 export function ImageResultPart({
@@ -143,71 +132,34 @@ export function ImageResultPart({
         return <ImageGenerationLoadingResultCard aspectRatio={brief?.summary.aspectRatio} height={part.height} width={part.width} />
     }
 
-    const cached = state.status === 'ready' && state.source === 'cache'
-
     return (
-        <Card size="sm" className="mb-3 border-border/60 bg-card">
-            <ImageResultCardHeader cached={cached} />
-            <CardContent>
-                {state.status === 'ready' ? (
-                    <AspectRatio ratio={previewRatio(part, brief?.summary.aspectRatio)} className="overflow-hidden rounded-lg bg-muted">
-                        <img src={state.objectUrl} alt={alt} className="size-full object-cover" />
-                    </AspectRatio>
-                ) : null}
-                {state.status === 'expired' ? <ExpiredImagePlaceholder aspectRatio={brief?.summary.aspectRatio} part={part} /> : null}
-                {state.status === 'error' ? (
-                    <ImageErrorPlaceholder aspectRatio={brief?.summary.aspectRatio} message={state.message} part={part} />
-                ) : null}
-            </CardContent>
-            <ImageResultCardFooter
-                objectUrl={state.status === 'ready' ? state.objectUrl : undefined}
-                suggestedFileName={part.suggestedFileName}
-            />
-        </Card>
-    )
-}
-
-function ImageResultCardHeader({ cached }: { cached: boolean }) {
-    return (
-        <CardHeader className="gap-2">
-            <div className="flex items-center gap-2">
-                <ImageIcon className="size-4 text-sky-600" aria-hidden="true" />
-                <CardTitle>生成结果</CardTitle>
-                {cached ? <LocalCacheBadge /> : <Badge variant="outline">临时结果</Badge>}
-            </div>
-        </CardHeader>
-    )
-}
-
-function LocalCacheBadge() {
-    return (
-        <HoverCard openDelay={0}>
-            <HoverCardTrigger asChild>
-                <Badge variant="outline" tabIndex={0}>
-                    本地缓存
-                </Badge>
-            </HoverCardTrigger>
-            <HoverCardContent className="w-auto max-w-xs px-3 py-2 text-xs">
-                已保存在当前浏览器；清除本地数据或缓存淘汰后将无法恢复。
-            </HoverCardContent>
-        </HoverCard>
-    )
-}
-
-function ImageResultCardFooter({ objectUrl, suggestedFileName }: { objectUrl?: string; suggestedFileName?: string }) {
-    return (
-        <CardFooter className="flex justify-end border-t border-border/60">
-            {objectUrl ? (
-                <Button asChild size="sm">
-                    <a href={objectUrl} download={suggestedFileName} aria-label="下载生成图片">
-                        <Download aria-hidden="true" />
-                        下载图片
-                    </a>
-                </Button>
-            ) : (
-                <span data-slot="image-result-action-reserve" className="block h-8 w-[5.375rem]" aria-hidden="true" />
-            )}
-        </CardFooter>
+        <div className="mb-3">
+            {state.status === 'ready' ? (
+                // 普通聊天生图没有真实宽高，按图片固有比例展示并限制最大宽高，避免固定比例框结合 object-cover 裁切。
+                <div className="group/image relative w-fit max-w-lg">
+                    <img
+                        src={state.objectUrl}
+                        alt={alt}
+                        className="block h-auto max-h-[min(60vh,32rem)] w-auto max-w-full rounded-xl object-contain"
+                    />
+                    {/* 触屏没有 hover，直接用 max-md 兜底常显，避免下载入口不可达。 */}
+                    <Button
+                        asChild
+                        size="icon-sm"
+                        variant="secondary"
+                        className="absolute right-2 bottom-2 rounded-full opacity-0 shadow-sm transition-opacity group-hover/image:opacity-100 focus-within:opacity-100 max-md:opacity-100"
+                    >
+                        <a href={state.objectUrl} download={part.suggestedFileName} aria-label="下载生成图片">
+                            <Download />
+                        </a>
+                    </Button>
+                </div>
+            ) : null}
+            {state.status === 'expired' ? <ExpiredImagePlaceholder aspectRatio={brief?.summary.aspectRatio} part={part} /> : null}
+            {state.status === 'error' ? (
+                <ImageErrorPlaceholder aspectRatio={brief?.summary.aspectRatio} message={state.message} part={part} />
+            ) : null}
+        </div>
     )
 }
 
@@ -247,7 +199,7 @@ function ExpiredImagePlaceholder({
     return (
         <AspectRatio
             ratio={previewRatio(part, aspectRatio)}
-            className="overflow-hidden rounded-lg border border-dashed border-border bg-muted/50"
+            className="max-w-lg overflow-hidden rounded-lg border border-dashed border-border bg-muted/50"
         >
             <div className="flex size-full flex-col items-center justify-center gap-2 px-6 text-center" role="alert">
                 <ImageOff className="size-8 text-muted-foreground" aria-hidden="true" />
@@ -270,7 +222,7 @@ function ImageErrorPlaceholder({
     return (
         <AspectRatio
             ratio={previewRatio(part, aspectRatio)}
-            className="overflow-hidden rounded-lg border border-dashed border-destructive/40 bg-destructive/5"
+            className="max-w-lg overflow-hidden rounded-lg border border-dashed border-destructive/40 bg-destructive/5"
         >
             <div className="flex size-full items-center p-4">
                 <ImageErrorAlert message={message} />

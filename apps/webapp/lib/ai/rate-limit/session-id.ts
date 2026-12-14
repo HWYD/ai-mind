@@ -3,6 +3,12 @@ import { createId } from '@/lib/ai/create-id'
 const SESSION_COOKIE_NAME = 'ai-mind-session-id'
 const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
+type SessionCookies = { get: (name: string) => { value: string } | undefined }
+
+export function readSessionId(cookies: SessionCookies): string | undefined {
+    return cookies.get(SESSION_COOKIE_NAME)?.value || undefined
+}
+
 function resolveSecureAttribute(env: Record<string, string | undefined>) {
     const value = env.AI_MIND_SESSION_COOKIE_SECURE?.trim()
 
@@ -25,15 +31,14 @@ function resolveSecureAttribute(env: Record<string, string | undefined>) {
  * Read the session id and issue the same session cookie with a sliding lifetime.
  */
 export function resolveSessionId(
-    cookies: { get: (name: string) => { value: string } | undefined },
+    cookies: SessionCookies,
     env: Record<string, string | undefined> = process.env
 ): {
     sessionId: string
     setCookie: string
 } {
     const secureAttribute = resolveSecureAttribute(env)
-    const existing = cookies.get(SESSION_COOKIE_NAME)
-    const sessionId = existing?.value || createId()
+    const sessionId = readSessionId(cookies) ?? createId()
     const expires = new Date(Date.now() + SESSION_COOKIE_MAX_AGE_SECONDS * 1000).toUTCString()
 
     return {

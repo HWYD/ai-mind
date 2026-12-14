@@ -11,13 +11,14 @@ function createStore(replies: unknown[] = []) {
         if (reply instanceof Error) throw reply
         return reply
     })
+    const get = vi.fn<(key: string) => Promise<string | null>>().mockResolvedValue(null)
     const redis = {
-        async withClient<T>(operation: (client: { eval: typeof evalCommand }) => Promise<T>): Promise<T> {
-            return operation({ eval: evalCommand })
+        async withClient<T>(operation: (client: { eval: typeof evalCommand; get: typeof get }) => Promise<T>): Promise<T> {
+            return operation({ eval: evalCommand, get })
         },
     }
     const store = new RedisRateLimitStore(getRateLimitConfig({}), redis)
-    return { evalCommand, store }
+    return { evalCommand, get, store }
 }
 
 describe('RedisRateLimitStore', () => {
@@ -95,7 +96,31 @@ describe('RedisRateLimitStore', () => {
         const withClient = vi.fn()
         const store = new RedisRateLimitStore(getRateLimitConfig({ AI_MIND_RATE_LIMIT_ENABLED: 'off' }), { withClient })
         expect(await store.checkAndIncrement(input)).toEqual({ allowed: true, status: 'disabled' })
+        expect(await store.readDailyUsage(input.ip, input.sessionId)).toEqual({ enabled: false })
         expect(await store.rollback({ admissionKey: 'x', expiresAtMs: 0, ipKey: 'x', sessionKey: 'x', token: 'x' })).toBe(false)
         expect(withClient).not.toHaveBeenCalled()
+    })
+
+    it('reads the new day when a Redis read spans Beijing midnight', async () => {
+        const { evalCommand, get, store } = createStore()
+        vi.setSystemTime(new Date('2026-12-13T15:59:59Z'))
+        get.mockImplementation(async key => {
+            vi.setSystemTime(new Date('2026-12-13T16:00:00Z'))
+            return key.startsWith('rate-limit:v1:2026-12-13:') ? '1' : null
+        })
+
+        try {
+            expect(await store.readDailyUsage(input.ip, input.sessionId)).toEqual({
+                enabled: true,
+                chat: { limit: 100, remaining: 100 },
+                image: { limit: 3, remaining: 3 },
+            })
+            expect(get).toHaveBeenCalledTimes(8)
+            expect(get.mock.calls.slice(0, 4).every(([key]) => key.startsWith('rate-limit:v1:2026-12-13:'))).toBe(true)
+            expect(get.mock.calls.slice(4).every(([key]) => key.startsWith('rate-limit:v1:2026-12-14:'))).toBe(true)
+            expect(evalCommand).not.toHaveBeenCalled()
+        } finally {
+            vi.useRealTimers()
+        }
     })
 })

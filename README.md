@@ -78,6 +78,7 @@ flowchart TD
 - 主链保持 API Route -> chat-service -> Runtime -> stream-core -> UI 的单向分层。
 - 普通聊天通过 Redis 暂存公开事件，在 PostgreSQL 提交完整回答后发送完成终态。已受理聊天的补流存储故障时，当前连接仍能接收回答。
 - 每日次数限流由 Redis 共享计数，北京时间 00:00 重置。启用限流时，Redis 故障会拒绝新的配额申请。
+- 侧边栏底部的「每日用量」可查看当前会话的聊天和生图剩余次数。
 - 普通聊天的 General ReAct 在自然且无 Tool 的模型轮次中直接流式形成最终正文；含 Tool 的公开说明、Tool 与安全来源按发生顺序展示。
 - agent-text-_ 与既有 text-_、专用 Agent chunk 并存，前端不读取 raw reasoning 或 Provider payload。
 

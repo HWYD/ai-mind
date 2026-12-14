@@ -180,6 +180,7 @@ describe('useChatStream', () => {
         })
 
         expect(result.current.error).toBeNull()
+        expect(result.current.turnSettlementRevision).toBe(1)
         expect(result.current.messages).toHaveLength(2)
         expect(result.current.messages[0]?.role).toBe('user')
         expect(result.current.messages[1]?.role).toBe('assistant')

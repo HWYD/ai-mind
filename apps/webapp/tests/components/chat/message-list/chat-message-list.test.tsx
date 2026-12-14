@@ -1891,7 +1891,6 @@ describe('ChatMessageList', () => {
         )
 
         expect(screen.getByText('图像生成摘要')).toBeTruthy()
-        expect(screen.getByText('生成结果')).toBeTruthy()
 
         const recommendationButtons = within(screen.getByRole('group', { name: '推荐问题' })).getAllByRole('button')
         await waitFor(() => expect(screen.getByText(/临时图片已过期/)).toBeTruthy())

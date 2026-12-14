@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
 
 import { ConversationRowActions } from './conversation-row-actions'
 import { ConversationTitleMarquee } from './conversation-title-marquee'
+import { DailyUsagePopover } from './daily-usage-popover'
 import { ProjectLinkMenu, VisitorAvatar } from './project-link-menu'
 import type { ConversationListItem as ConversationListItemValue } from './types'
 
@@ -39,6 +40,7 @@ interface ConversationSidebarProps {
     onProjectLinkCopyFailed?: () => void
     onSelectConversation: (conversationId: string) => void
     onToggleCollapsed?: () => void
+    turnSettlementRevision?: number
 }
 
 export function ConversationSidebar({
@@ -54,6 +56,7 @@ export function ConversationSidebar({
     onProjectLinkCopyFailed,
     onSelectConversation,
     onToggleCollapsed,
+    turnSettlementRevision,
 }: ConversationSidebarProps) {
     const [focusedConversationId, setFocusedConversationId] = useState<string | null>(null)
     const [hoveredConversationId, setHoveredConversationId] = useState<string | null>(null)
@@ -214,14 +217,22 @@ export function ConversationSidebar({
                 </SidebarContent>
 
                 <SidebarFooter className="shrink-0 border-t border-sidebar-border p-2">
-                    <SidebarMenu>
-                        <SidebarMenuItem>
+                    <SidebarMenu className={collapsed ? 'items-center' : 'flex-row items-center'}>
+                        <SidebarMenuItem className={collapsed ? undefined : 'min-w-0 flex-1'}>
                             <ProjectLinkMenu onProjectLinkCopied={onProjectLinkCopied} onProjectLinkCopyFailed={onProjectLinkCopyFailed}>
-                                <SidebarMenuButton type="button" size="lg" aria-label="打开访客菜单" className="cursor-pointer rounded-xl">
+                                <SidebarMenuButton
+                                    type="button"
+                                    size="lg"
+                                    aria-label="打开访客菜单"
+                                    className={cn('cursor-pointer rounded-xl', collapsed && 'size-8 justify-center p-0')}
+                                >
                                     <VisitorAvatar />
                                     <span className={cn(collapsed && 'sr-only')}>访客用户</span>
                                 </SidebarMenuButton>
                             </ProjectLinkMenu>
+                        </SidebarMenuItem>
+                        <SidebarMenuItem>
+                            <DailyUsagePopover turnSettlementRevision={turnSettlementRevision} />
                         </SidebarMenuItem>
                     </SidebarMenu>
                 </SidebarFooter>

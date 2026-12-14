@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ImageBriefPart } from '@/components/chat/message-list/parts/image-agent/image-brief-part'
@@ -93,11 +93,6 @@ describe('image message parts', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1)
         expect(fetchMock).toHaveBeenCalledWith('/api/chat/runs/run-1/image', { signal: expect.any(AbortSignal) })
         expect(screen.getByRole('link', { name: '下载生成图片' }).getAttribute('href')).toBe('blob:preview')
-        const localCacheBadge = screen.getByText('本地缓存')
-        expect(localCacheBadge).toBeTruthy()
-        expect(screen.queryByText('已保存在当前浏览器；清除本地数据或缓存淘汰后将无法恢复。')).toBeNull()
-        fireEvent.pointerEnter(localCacheBadge, { pointerType: 'mouse' })
-        await waitFor(() => expect(screen.getByText('已保存在当前浏览器；清除本地数据或缓存淘汰后将无法恢复。')).toBeTruthy())
         expect(localImageCacheMocks.writeLocalImageResultCache).toHaveBeenCalledWith(
             expect.objectContaining({ conversationId: 'conv-1', mimeType: 'image/jpeg', runId: 'run-1' })
         )
@@ -106,7 +101,7 @@ describe('image message parts', () => {
         expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:preview')
     })
 
-    it('keeps the result card and flow placeholder visible until the Blob is ready', async () => {
+    it('keeps the flow placeholder visible until the Blob is ready', async () => {
         let resolveResponse: (response: Response) => void = () => undefined
         const fetchMock = vi.fn<typeof fetch>(() => new Promise<Response>(resolve => (resolveResponse = resolve)))
         vi.stubGlobal('fetch', fetchMock)
@@ -119,13 +114,8 @@ describe('image message parts', () => {
         const { container } = render(<ImageResultPart brief={createBrief()} enabled part={createResult()} />)
 
         await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-        expect(screen.getByText('生成结果')).toBeTruthy()
-        expect(screen.getByText('临时结果')).toBeTruthy()
         expect(container.querySelector('[data-slot="image-generation-preview-placeholder"]')).toBeTruthy()
-        const loadingFooter = container.querySelector('[data-slot="card-footer"]')
-        expect(loadingFooter).toBeTruthy()
-        expect(loadingFooter?.querySelector('[data-slot="image-result-action-reserve"]')).toBeTruthy()
-        expect(within(loadingFooter as HTMLElement).queryByRole('link', { name: '下载生成图片' })).toBeNull()
+        expect(screen.queryByRole('link', { name: '下载生成图片' })).toBeNull()
         expect(screen.queryByText('图片读取成功后会保存在当前浏览器。')).toBeNull()
         expect(screen.queryByText(/正在准备临时图片预览|图像生成完成后将准备临时预览/)).toBeNull()
 
@@ -133,7 +123,8 @@ describe('image message parts', () => {
 
         await waitFor(() => expect(screen.getByRole('img')).toBeTruthy())
         expect(container.querySelector('[data-slot="image-generation-preview-placeholder"]')).toBeNull()
-        expect(container.querySelector('[data-slot="card-footer"]')).toBeTruthy()
+        // 就绪图片按固有比例展示，不再受固定比例框裁切
+        expect(container.querySelector('[data-slot="aspect-ratio"]')).toBeNull()
         expect(screen.getByRole('link', { name: '下载生成图片' })).toBeTruthy()
     })
 
@@ -162,7 +153,6 @@ describe('image message parts', () => {
 
         await waitFor(() => expect(screen.getByRole('img')).toBeTruthy())
         expect(fetch).not.toHaveBeenCalled()
-        expect(screen.getByText('本地缓存')).toBeTruthy()
     })
 
     it('shows an expired placeholder without fetching when neither cache nor temporary result is available', async () => {
@@ -176,18 +166,16 @@ describe('image message parts', () => {
         expect(screen.getByText(/重新发起 \/image/)).toBeTruthy()
         expect(fetch).not.toHaveBeenCalled()
         expect(container.querySelector('[data-slot="aspect-ratio"]')).toBeTruthy()
-        expect(container.querySelector('[data-slot="card-footer"] [data-slot="image-result-action-reserve"]')).toBeTruthy()
         expect(screen.queryByRole('link', { name: '下载生成图片' })).toBeNull()
     })
 
-    it('keeps a proportional preview frame and reserved footer when the image request fails', async () => {
+    it('keeps a proportional preview frame when the image request fails', async () => {
         vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new Error('network unavailable')))
 
         const { container } = render(<ImageResultPart brief={createBrief()} enabled part={createResult()} />)
 
         await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('图片预览不可用'))
         expect(container.querySelector('[data-slot="aspect-ratio"]')).toBeTruthy()
-        expect(container.querySelector('[data-slot="card-footer"] [data-slot="image-result-action-reserve"]')).toBeTruthy()
         expect(screen.queryByRole('link', { name: '下载生成图片' })).toBeNull()
     })
 })

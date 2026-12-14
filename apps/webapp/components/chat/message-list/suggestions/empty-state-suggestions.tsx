@@ -33,20 +33,20 @@ function FeaturedQuestionCard({
         >
             {/* 左侧图标块 */}
             <span
-                className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[var(--composer-focus-soft)] text-[var(--composer-focus)] ring-1 ring-[var(--composer-focus-border)] sm:size-12"
+                className="flex size-7 shrink-0 items-center justify-center rounded-xl bg-[var(--composer-focus-soft)] text-[var(--composer-focus)] ring-1 ring-[var(--composer-focus-border)] sm:size-8"
                 aria-hidden="true"
             >
-                <Icon className="size-5 sm:size-6" strokeWidth={1.9} />
+                <Icon className="size-3.5 sm:size-4" strokeWidth={1.9} />
             </span>
 
             {/* 中间问题文字 */}
             <span className="flex-1 min-w-0">
-                <span className="block truncate text-sm font-medium leading-snug sm:text-base">{text}</span>
+                <span className="block truncate text-[13px] font-medium leading-snug sm:text-[15px]">{text}</span>
             </span>
 
             {/* 右侧箭头 */}
             <ArrowRight
-                className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover/card:translate-x-0.5 group-hover/card:text-[var(--composer-focus)] sm:size-5"
+                className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover/card:translate-x-0.5 group-hover/card:text-[var(--composer-focus)] sm:size-[1.125rem]"
                 strokeWidth={2}
                 aria-hidden="true"
             />
