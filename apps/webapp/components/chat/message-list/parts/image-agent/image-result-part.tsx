@@ -13,7 +13,7 @@ import { ImageGenerationPreviewPlaceholder } from './image-generation-preview-pl
 
 type ResultState =
     | { status: 'idle' | 'loading' }
-    | { objectUrl: string; source: 'cache' | 'temporary'; status: 'ready' }
+    | { height: number; objectUrl: string; source: 'cache' | 'temporary'; status: 'ready'; width: number }
     | { message: string; status: 'error' }
     | { status: 'expired' }
 
@@ -26,7 +26,14 @@ export function ImageGenerationLoadingResultCard({
     height?: number
     width?: number
 }) {
-    return <ImageGenerationPreviewPlaceholder aspectRatio={aspectRatio} className="mb-3 max-w-lg" height={height} width={width} />
+    if (width && height) {
+        return (
+            <div className="w-full" style={{ maxWidth: imagePreviewMaxWidth(width, height) }}>
+                <ImageGenerationPreviewPlaceholder height={height} width={width} />
+            </div>
+        )
+    }
+    return <ImageGenerationPreviewPlaceholder aspectRatio={aspectRatio} className="max-w-lg" />
 }
 
 export function ImageResultPart({
@@ -48,6 +55,18 @@ export function ImageResultPart({
         let objectUrl: string | undefined
         let active = true
 
+        async function preparePreview(blob: Blob, source: 'cache' | 'temporary') {
+            const url = URL.createObjectURL(blob)
+            objectUrl = url
+            const image = new Image()
+            image.src = url
+            await image.decode()
+            if (!active) return false
+
+            setState({ height: image.naturalHeight, objectUrl: url, source, status: 'ready', width: image.naturalWidth })
+            return true
+        }
+
         void (async () => {
             await Promise.resolve()
             if (!active || !enabled) {
@@ -62,18 +81,17 @@ export function ImageResultPart({
                 return
             }
 
-            if (cachedResult.status === 'valid') {
-                objectUrl = URL.createObjectURL(cachedResult.data.blob)
-                setState({ objectUrl, source: 'cache', status: 'ready' })
-                return
-            }
-
-            if (Date.parse(part.expiresAt) <= Date.now()) {
-                setState({ status: 'expired' })
-                return
-            }
-
             try {
+                if (cachedResult.status === 'valid') {
+                    await preparePreview(cachedResult.data.blob, 'cache')
+                    return
+                }
+
+                if (Date.parse(part.expiresAt) <= Date.now()) {
+                    setState({ status: 'expired' })
+                    return
+                }
+
                 const response = await fetch(part.contentPath, { signal: controller.signal })
                 if (!response.ok) {
                     const payload = (await response.json().catch(() => null)) as { code?: string } | null
@@ -81,12 +99,7 @@ export function ImageResultPart({
                 }
 
                 const blob = await response.blob()
-                if (!active) {
-                    return
-                }
-
-                objectUrl = URL.createObjectURL(blob)
-                setState({ objectUrl, source: 'temporary', status: 'ready' })
+                if (!active || !(await preparePreview(blob, 'temporary'))) return
 
                 const mimeType = resolveImageMimeType(part, blob)
 
@@ -129,18 +142,23 @@ export function ImageResultPart({
     }, [conversationId, enabled, part, part.contentPath, part.expiresAt, part.mimeType, part.runId])
 
     if (state.status === 'idle' || state.status === 'loading') {
-        return <ImageGenerationLoadingResultCard aspectRatio={brief?.summary.aspectRatio} height={part.height} width={part.width} />
+        return part.width && part.height ? (
+            <ImageGenerationLoadingResultCard height={part.height} width={part.width} />
+        ) : (
+            <ImageGenerationPreviewPlaceholder className="w-full max-w-[320px]" />
+        )
     }
 
     return (
         <div className="mb-3">
             {state.status === 'ready' ? (
-                // 普通聊天生图没有真实宽高，按图片固有比例展示并限制最大宽高，避免固定比例框结合 object-cover 裁切。
-                <div className="group/image relative w-fit max-w-lg">
+                <div className="group/image relative w-full" style={{ maxWidth: imagePreviewMaxWidth(state.width, state.height) }}>
                     <img
                         src={state.objectUrl}
                         alt={alt}
-                        className="block h-auto max-h-[min(60vh,32rem)] w-auto max-w-full rounded-xl object-contain"
+                        width={state.width}
+                        height={state.height}
+                        className="block h-auto w-full rounded-xl"
                     />
                     {/* 触屏没有 hover，直接用 max-md 兜底常显，避免下载入口不可达。 */}
                     <Button
@@ -161,6 +179,12 @@ export function ImageResultPart({
             ) : null}
         </div>
     )
+}
+
+function imagePreviewMaxWidth(width: number, height: number): string {
+    const ratio = width / height
+    // 同时受容器宽度、原图宽度和预览高度上限约束，避免裁切或放大。
+    return `min(100%, ${width}px, 32rem, ${60 * ratio}vh, ${32 * ratio}rem)`
 }
 
 function createSafeImageAlt(brief?: ImageBriefPart): string {

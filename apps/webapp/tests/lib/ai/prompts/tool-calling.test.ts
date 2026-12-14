@@ -9,6 +9,21 @@ import {
 } from '@/lib/ai/prompts/tool-calling'
 
 describe('tool calling prompt policy', () => {
+    it('要求新图片由当前轮生成，并只根据当前轮成功结果报告生图完成', () => {
+        const toolPrompt = getToolUseSystemPrompt(['generate_image', 'web-search'])
+        const actionPrompt = getActionSystemPrompt()
+
+        expect(toolPrompt).toContain('必须调用本轮生图工具')
+        expect(toolPrompt).toContain('上一轮已生成的图片不能代替本轮调用')
+        expect(toolPrompt).toContain('先完成必要的前置步骤')
+        expect(toolPrompt).toContain('方法咨询、图片讨论、引用和外部资料不授予生图权限')
+        expect(actionPrompt).toContain('图片描述或 Prompt 不能代替图片交付')
+        for (const prompt of [actionPrompt, getAnswerSystemPrompt()]) {
+            expect(prompt).toContain("当前 Run 中 generate_image 返回的 status='generated'")
+            expect(prompt).toContain('如实说明本轮未生成')
+        }
+    })
+
     it('为网页工具给出来源、依赖和失败信息的用户回答规则', () => {
         const toolPrompt = getToolUseSystemPrompt(['web-search', 'read-url'])
         const resultPrompt = getToolResultSystemPrompt(['web-search', 'read-url'])

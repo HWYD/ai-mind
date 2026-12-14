@@ -13,6 +13,7 @@ const localImageCacheMocks = vi.hoisted(() => ({
 }))
 const createObjectUrlMock = vi.fn(() => 'blob:preview')
 const revokeObjectUrlMock = vi.fn()
+const decodeImageMock = vi.fn<() => Promise<void>>()
 
 vi.mock('@/components/instamind/local-chat-persistence/store', () => localImageCacheMocks)
 
@@ -47,11 +48,21 @@ function createResult(): ImageResultPartModel {
 afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
 })
 
 beforeEach(() => {
     localImageCacheMocks.readLocalImageResultCache.mockResolvedValue({ status: 'missing' })
     localImageCacheMocks.writeLocalImageResultCache.mockResolvedValue({ status: 'written' })
+    decodeImageMock.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal(
+        'Image',
+        class {
+            naturalWidth = 1600
+            naturalHeight = 900
+            decode = decodeImageMock
+        }
+    )
 })
 
 describe('image message parts', () => {
@@ -101,8 +112,10 @@ describe('image message parts', () => {
         expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:preview')
     })
 
-    it('keeps the flow placeholder visible until the Blob is ready', async () => {
+    it('keeps a compact shimmer placeholder until an image with unknown dimensions is decoded', async () => {
         let resolveResponse: (response: Response) => void = () => undefined
+        let finishDecoding: () => void = () => undefined
+        decodeImageMock.mockReturnValue(new Promise<void>(resolve => (finishDecoding = resolve)))
         const fetchMock = vi.fn<typeof fetch>(() => new Promise<Response>(resolve => (resolveResponse = resolve)))
         vi.stubGlobal('fetch', fetchMock)
         vi.stubGlobal('URL', {
@@ -114,18 +127,42 @@ describe('image message parts', () => {
         const { container } = render(<ImageResultPart brief={createBrief()} enabled part={createResult()} />)
 
         await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-        expect(container.querySelector('[data-slot="image-generation-preview-placeholder"]')).toBeTruthy()
+        const placeholder = screen.getByRole('status')
+        expect(placeholder.classList.contains('max-w-[320px]')).toBe(true)
+        expect(placeholder.querySelector('[data-slot="image-generation-preview-art"]')).toBeTruthy()
+        expect(screen.queryByText('正在加载图片…')).toBeNull()
         expect(screen.queryByRole('link', { name: '下载生成图片' })).toBeNull()
         expect(screen.queryByText('图片读取成功后会保存在当前浏览器。')).toBeNull()
         expect(screen.queryByText(/正在准备临时图片预览|图像生成完成后将准备临时预览/)).toBeNull()
 
         resolveResponse(new Response('image', { status: 200, headers: { 'content-type': 'image/jpeg' } }))
+        await waitFor(() => expect(decodeImageMock).toHaveBeenCalledTimes(1))
+        expect(screen.getByRole('status')).toBe(placeholder)
+        expect(screen.queryByRole('img')).toBeNull()
+        finishDecoding()
 
-        await waitFor(() => expect(screen.getByRole('img')).toBeTruthy())
+        const image = await screen.findByRole('img')
+        expect(image.getAttribute('width')).toBe('1600')
+        expect(image.getAttribute('height')).toBe('900')
         expect(container.querySelector('[data-slot="image-generation-preview-placeholder"]')).toBeNull()
         // 就绪图片按固有比例展示，不再受固定比例框裁切
         expect(container.querySelector('[data-slot="aspect-ratio"]')).toBeNull()
         expect(screen.getByRole('link', { name: '下载生成图片' })).toBeTruthy()
+    })
+
+    it('uses the same width limit for a known-size placeholder and the decoded image', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response('image'))
+        vi.stubGlobal('fetch', fetchMock)
+        vi.stubGlobal('URL', { ...URL, createObjectURL: createObjectUrlMock, revokeObjectURL: revokeObjectUrlMock })
+        const part = { ...createResult(), width: 1600, height: 900 }
+        const { container, rerender } = render(<ImageResultPart enabled={false} part={part} />)
+        const widthLimit = container.querySelector<HTMLElement>('[data-slot="image-generation-preview-placeholder"]')?.parentElement?.style
+            .maxWidth
+        expect(widthLimit).toBeTruthy()
+
+        rerender(<ImageResultPart enabled part={part} />)
+        const image = await screen.findByRole('img')
+        expect(image.parentElement?.style.maxWidth).toBe(widthLimit)
     })
 
     it('uses a cached Blob without refetching an expired result', async () => {
