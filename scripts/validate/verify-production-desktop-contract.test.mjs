@@ -38,6 +38,18 @@ case "$*" in
     *" port webapp 3000")
         printf '%s\\n' '127.0.0.1:3000'
         ;;
+    *" port rustfs 9000"|*" port rustfs 9001")
+        printf '%s\\n' 'invalid IP:0'
+        ;;
+    *" ps -q rustfs")
+        printf '%s\\n' 'test-rustfs'
+        ;;
+    "inspect --format {{len .HostConfig.PortBindings}} test-rustfs")
+        printf '%s\\n' "\${FAKE_RUSTFS_PORT_BINDINGS:-0}"
+        ;;
+    *" exec -T webapp node scripts/verify-generated-artifact-storage.mjs")
+        printf '%s\\n' 'Artifact storage write/read/delete probe passed.'
+        ;;
 esac
 `
 
@@ -163,6 +175,7 @@ test(
             () => runVerifier({ instantMind: `${supportedInstantMindCsp}; style-src-attr 'unsafe-inline'` }),
             error => /document security headers/.test(error.stdout)
         )
+
         await assert.rejects(
             () =>
                 runVerifier(
@@ -197,5 +210,28 @@ test(
                 }),
             error => /document security headers/.test(error.stdout)
         )
+
+        await t.test('RustFS verifier uses actual host port bindings', async () => {
+            await Promise.all([
+                writeFile(path.join(envDirectory, 'webapp.production.env'), 'AI_MIND_ARTIFACT_S3_ENDPOINT=http://rustfs:9000\n', 'utf8'),
+                writeFile(
+                    path.join(envDirectory, 'rustfs.production.env'),
+                    'RUSTFS_ACCESS_KEY=test-admin\nRUSTFS_SECRET_KEY=test-admin-secret\n',
+                    'utf8'
+                ),
+                writeFile(
+                    path.join(deployRoot, '.release.env'),
+                    `AI_MIND_RUSTFS_IMAGE=ccr.ccs.tencentyun.com/ai-mind/ai-mind-rustfs@sha256:${'a'.repeat(64)}\n`,
+                    'utf8'
+                ),
+            ])
+
+            const { stdout } = await runVerifier()
+            assert.match(stdout, /Artifact storage write\/read\/delete probe passed/)
+            await assert.rejects(
+                () => runVerifier(undefined, { FAKE_RUSTFS_PORT_BINDINGS: '1' }),
+                error => /RustFS must not publish ports on the host/.test(error.stderr)
+            )
+        })
     }
 )

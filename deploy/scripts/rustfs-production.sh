@@ -55,9 +55,18 @@ case "${1:-}" in
         compose up -d --wait --wait-timeout 120 rustfs
         ;;
     verify)
-        compose exec -T rustfs curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready
-        [[ -z "$(compose port rustfs 9000 2>/dev/null || true)" ]]
-        [[ -z "$(compose port rustfs 9001 2>/dev/null || true)" ]]
+        compose --profile artifacts exec -T rustfs curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready
+        rustfs_id="$(compose --profile artifacts ps -q rustfs)"
+        if [ -z "$rustfs_id" ]; then
+            echo 'RustFS container is not running.' >&2
+            exit 1
+        fi
+        # Compose 可能对未发布的端口输出 invalid IP:0，以容器实际绑定为准。
+        published_ports="$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$rustfs_id")"
+        if [ "$published_ports" != '0' ]; then
+            echo 'RustFS must not publish ports on the host.' >&2
+            exit 1
+        fi
         compose exec -T webapp node scripts/verify-generated-artifact-storage.mjs
         ;;
     schedule)
