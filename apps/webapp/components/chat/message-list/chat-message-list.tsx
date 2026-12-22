@@ -401,6 +401,9 @@ function estimateMessageHeight(message: MindMessage, messageColumnWidth: number,
             case 'image-result':
                 estimatedHeight += estimateImageResultHeight(part.width, part.height, messageColumnWidth)
                 break
+            case 'generated-file':
+                estimatedHeight += 62
+                break
             case 'agent-graph':
                 estimatedHeight += 198 + part.graph.nodes.length * 32
                 break
@@ -1213,12 +1216,12 @@ export function ChatMessageList({
                 const feedbackState = assistantFeedback[message.id] ?? null
                 const isAssistantReplyCompleted = !isLatestAssistantMessage || !isBusy
                 const isThinking = isLatestAssistantMessage && !isAssistantReplyCompleted
-                const hasImageResult = message.parts.some(part => part.type === 'image-result')
+                const hasGeneratedFile = message.parts.some(part => part.type === 'image-result' || part.type === 'generated-file')
                 const showFollowUpSuggestions =
                     isLatestAssistantMessage &&
                     status === 'ready' &&
                     message.status !== 'failed' &&
-                    (getMessageTextContent(message).trim().length > 0 || hasImageResult)
+                    (getMessageTextContent(message).trim().length > 0 || hasGeneratedFile)
 
                 return (
                     <ChatMessageItem

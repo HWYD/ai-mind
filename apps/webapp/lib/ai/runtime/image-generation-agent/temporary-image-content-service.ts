@@ -97,67 +97,67 @@ export class TemporaryImageContentService {
             throw new TemporaryImageContentError('IMAGE_RESULT_EXPIRED', 'The temporary image result has expired.')
         }
 
-        validateProviderUrl(temporaryResult.providerUrl)
-        const { bytes, mimeType } = await this.fetchProviderImage(temporaryResult.providerUrl)
+        const content = await readValidatedProviderImage(temporaryResult.providerUrl, input.runId, { fetcher: this.fetcher })
+
+        await this.repository.recordTemporaryContentMetadata({
+            byteLength: content.byteLength,
+            mimeType: content.mimeType,
+            runId: input.runId,
+        })
+
+        return content
+    }
+}
+
+export async function readValidatedProviderImage(
+    providerUrl: string,
+    runId: string,
+    { signal, fetcher = fetch }: { signal?: AbortSignal; fetcher?: FetchLike } = {}
+): Promise<TemporaryImageContent> {
+    validateProviderUrl(providerUrl)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), upstreamReadTimeoutMs)
+    try {
+        const response = await fetcher(providerUrl, {
+            redirect: 'manual',
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+        })
+
+        if (response.status >= 300 && response.status < 400) {
+            throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result redirected unexpectedly.')
+        }
+
+        if (!response.ok) {
+            throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result could not be fetched.')
+        }
+
+        const declaredSize = response.headers.get('content-length')
+        if (declaredSize && (!/^\d+$/u.test(declaredSize) || Number(declaredSize) > maximumImageBytes)) {
+            throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result exceeds the allowed size.')
+        }
+
+        const mimeType = normalizeMimeType(response.headers.get('content-type'))
+        const bytes = await readBoundedImageBytes(response)
 
         if (!matchesImageMagicBytes(bytes, mimeType)) {
             throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result failed content validation.')
         }
 
-        await this.repository.recordTemporaryContentMetadata({
-            byteLength: bytes.byteLength,
-            mimeType,
-            runId: input.runId,
-        })
-
         return {
             body: bytes,
             byteLength: bytes.byteLength,
-            fileName: `ai-mind-image-${input.runId}.${fileExtensionForMimeType(mimeType)}`,
+            fileName: `ai-mind-image-${runId}.${fileExtensionForMimeType(mimeType)}`,
             mimeType,
         }
-    }
-
-    private async fetchProviderImage(providerUrl: string): Promise<{ bytes: Uint8Array; mimeType: TemporaryImageContent['mimeType'] }> {
-        const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), upstreamReadTimeoutMs)
-
-        try {
-            const response = await this.fetcher(providerUrl, {
-                redirect: 'manual',
-                signal: controller.signal,
-            })
-
-            if (response.status >= 300 && response.status < 400) {
-                throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result redirected unexpectedly.')
-            }
-
-            if (!response.ok) {
-                throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result could not be fetched.')
-            }
-
-            const declaredSize = response.headers.get('content-length')
-            if (declaredSize && (!/^\d+$/u.test(declaredSize) || Number(declaredSize) > maximumImageBytes)) {
-                throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result exceeds the allowed size.')
-            }
-
-            const mimeType = normalizeMimeType(response.headers.get('content-type'))
-            const bytes = await readBoundedImageBytes(response)
-
-            return { bytes, mimeType }
-        } catch (error) {
-            if (error instanceof TemporaryImageContentError) {
-                throw error
-            }
-
-            if (controller.signal.aborted) {
-                throw new TemporaryImageContentError('IMAGE_RESULT_FETCH_TIMEOUT', 'The image result timed out.')
-            }
-
-            throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result could not be fetched.')
-        } finally {
-            clearTimeout(timeout)
+    } catch (error) {
+        signal?.throwIfAborted()
+        if (error instanceof TemporaryImageContentError) throw error
+        if (controller.signal.aborted) {
+            throw new TemporaryImageContentError('IMAGE_RESULT_FETCH_TIMEOUT', 'The image result timed out.')
         }
+        throw new TemporaryImageContentError('IMAGE_PROVIDER_RESULT_INVALID', 'The image result could not be fetched.')
+    } finally {
+        clearTimeout(timeout)
     }
 }
 

@@ -53,6 +53,7 @@ export function pruneTransientMessages(messages: MindMessage[]): MindMessage[] {
                 part.type === 'workflow-progress' ||
                 part.type === 'image-brief' ||
                 part.type === 'image-result' ||
+                part.type === 'generated-file' ||
                 part.type === 'agent-interrupt'
             ) {
                 return true

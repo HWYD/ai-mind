@@ -29,14 +29,19 @@ const completedAssistantMessageInputSchema = completedAssistantMessageIdentitySc
     .refine(value => (value.lastSequence === undefined) !== (value.terminalSequence === undefined), {
         message: 'Provide exactly one completed terminal sequence or previous sequence.',
     })
-    .refine(value => value.parts.every(part => part.type !== 'image-result' || part.runId === value.streamRunId), {
-        message: 'Completed image must belong to its parent run.',
-        path: ['parts'],
-    })
+    .refine(
+        value =>
+            value.parts.every(part => (part.type !== 'image-result' && part.type !== 'generated-file') || part.runId === value.streamRunId),
+        {
+            message: 'Completed file must belong to its parent run.',
+            path: ['parts'],
+        }
+    )
 
 type AccumulatedTextPart = { text: string; ended: boolean }
 type CompletedTool = Extract<z.infer<typeof completedAssistantPartsSchema>[number], { type: 'tool' }>
 type CompletedImage = Extract<z.infer<typeof completedAssistantPartsSchema>[number], { type: 'image-result' }>
+type CompletedGeneratedFile = Extract<z.infer<typeof completedAssistantPartsSchema>[number], { type: 'generated-file' }>
 
 export class CompletedAssistantMessageAccumulator {
     private readonly identity: z.infer<typeof completedAssistantMessageIdentitySchema>
@@ -44,6 +49,7 @@ export class CompletedAssistantMessageAccumulator {
     private readonly agentTextParts = new Map<string, string>()
     private readonly completedTools = new Map<string, CompletedTool>()
     private readonly images = new Map<string, CompletedImage>()
+    private readonly generatedFiles = new Map<string, CompletedGeneratedFile>()
     private lastSequence = 0
     private finalized = false
 
@@ -78,6 +84,9 @@ export class CompletedAssistantMessageAccumulator {
             }
             const { partId, type: _type, ...metadata } = payload
             this.images.set(payload.runId, { ...metadata, id: partId, type: 'image-result' })
+        } else if (payload.type === 'generated-file-ready') {
+            const { partId, type: _type, ...metadata } = payload
+            this.generatedFiles.set(payload.artifactId, { ...metadata, id: partId, type: 'generated-file' })
         } else if (payload.type === 'tool-end') {
             this.completedTools.set(payload.partId, {
                 ...(payload.action ? { action: payload.action } : {}),
@@ -146,7 +155,7 @@ export class CompletedAssistantMessageAccumulator {
         })).filter(part => part.text.trim().length > 0)
         const candidate = createCompletedAssistantMessageCandidate({
             ...this.identity,
-            parts: [...this.completedTools.values(), ...parts, ...this.images.values()],
+            parts: [...this.completedTools.values(), ...parts, ...this.images.values(), ...this.generatedFiles.values()],
             ...(input.terminalSequence === undefined ? { lastSequence: this.lastSequence } : { terminalSequence: input.terminalSequence }),
         })
 

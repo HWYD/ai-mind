@@ -1,4 +1,5 @@
 import { normalizeSafePublicHttpUrl, normalizeSafeResourceUri } from '@/lib/ai/safe-public-url'
+import { generatedFilePartSchema } from '@/lib/ai/stream-chunk-schema'
 import type {
     AgentGraphPart,
     AgentRunPart,
@@ -27,6 +28,7 @@ const RECOVERABLE_PART_TYPES = new Set([
     'agent-graph',
     'agent-run',
     'agent-text',
+    'generated-file',
     'image-brief',
     'image-result',
     'prompt',
@@ -196,6 +198,11 @@ function projectRecoverablePart(part: MindMessagePart): MindMessagePart | null {
             type: 'image-result',
             ...(part.width ? { width: part.width } : {}),
         } satisfies ImageResultPart
+    }
+
+    if (part.type === 'generated-file') {
+        const parsed = generatedFilePartSchema.safeParse(part)
+        return parsed.success ? parsed.data : null
     }
 
     if (part.type === 'tool') {

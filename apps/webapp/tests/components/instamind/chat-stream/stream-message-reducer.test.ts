@@ -62,6 +62,41 @@ describe('stream-message-reducer', () => {
         expect(failed.state.pendingImageResults).toEqual([])
     })
 
+    it('delivers both archived files only on successful parent completion and deduplicates replay', () => {
+        const file: ChatStreamChunk = {
+            type: 'generated-file-ready',
+            partId: 'archived-image',
+            runId: 'chat-run',
+            artifactId: '1f896df0-c579-4d0f-84cf-672e28fcfe65',
+            fileName: '图片.png',
+            kind: 'image',
+            mimeType: 'image/png',
+            byteLength: 120,
+            archivedAt: '2026-12-13T10:00:00.000Z',
+            expiresAt: '2026-12-20T10:00:00.000Z',
+        }
+        const markdown: ChatStreamChunk = {
+            ...file,
+            partId: 'archived-markdown',
+            artifactId: '9e04ad8f-928a-439d-a85f-07e53ab9cd64',
+            fileName: '说明.md',
+            kind: 'markdown',
+            mimeType: 'text/markdown',
+        }
+        const state = reduceChunks([{ type: 'start', messageId: 'assistant-files' }, file, markdown, file])
+        expect(getAssistantMessage(state)?.parts).toEqual([])
+
+        const completed = reduceStreamChunk(state, { type: 'finish' }, 'completed').state
+        expect(
+            getAssistantMessage(completed)
+                ?.parts.filter(part => part.type === 'generated-file')
+                .map(part => part.artifactId)
+        ).toEqual([markdown.artifactId, file.artifactId])
+
+        const cancelled = reduceStreamChunk(state, { type: 'finish' }, 'cancelled').state
+        expect(cancelled.messages.flatMap(message => message.parts).some(part => part.type === 'generated-file')).toBe(false)
+    })
+
     it('keeps an Agent text part identity stable while resolving pending text to a final answer', () => {
         const state = reduceChunks([
             { type: 'start', messageId: 'assistant-agent-text' },

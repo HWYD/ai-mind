@@ -1,6 +1,6 @@
 'use client'
 
-import { Menu, MessageSquarePlus } from 'lucide-react'
+import { Files, Menu, MessageSquarePlus } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,7 @@ import type { ConversationListItem as ConversationListItemValue } from './types'
 const MOBILE_CONVERSATION_TITLE_MAX_UNITS = 28
 
 interface ConversationMobileSelectorProps {
+    activeView?: 'chat' | 'artifacts'
     conversations: ConversationListItemValue[]
     createDisabled?: boolean
     deleteDisabled?: boolean
@@ -25,6 +26,7 @@ interface ConversationMobileSelectorProps {
     notice?: ReactNode
     onCreateConversation: () => Promise<boolean> | boolean
     onDeleteConversation?: (conversationId: string) => Promise<boolean> | boolean
+    onOpenArtifacts?: () => void
     onProjectLinkCopied?: () => void
     onProjectLinkCopyFailed?: () => void
     onSelectConversation: (conversationId: string) => Promise<boolean> | boolean
@@ -33,6 +35,7 @@ interface ConversationMobileSelectorProps {
 }
 
 export function ConversationMobileSelector({
+    activeView = 'chat',
     conversations,
     disabled = false,
     createDisabled = disabled,
@@ -40,6 +43,7 @@ export function ConversationMobileSelector({
     notice,
     onCreateConversation,
     onDeleteConversation = () => false,
+    onOpenArtifacts,
     onProjectLinkCopied,
     onProjectLinkCopyFailed,
     onSelectConversation,
@@ -124,6 +128,25 @@ export function ConversationMobileSelector({
                             <span>新聊天</span>
                         </Button>
 
+                        {onOpenArtifacts ? (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                aria-current={activeView === 'artifacts' ? 'page' : undefined}
+                                className={cn(
+                                    'h-10 w-full justify-start rounded-[10px] px-3 text-sm font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+                                    activeView === 'artifacts' && 'bg-sidebar-accent text-sidebar-accent-foreground'
+                                )}
+                                onClick={() => {
+                                    onOpenArtifacts()
+                                    setOpen(false)
+                                }}
+                            >
+                                <Files className="size-4" />
+                                <span>资料空间</span>
+                            </Button>
+                        ) : null}
+
                         <Separator className="my-3 bg-sidebar-border" />
 
                         <div className="px-3 pb-2 text-xs font-medium text-sidebar-foreground/60">最近</div>
@@ -139,7 +162,7 @@ export function ConversationMobileSelector({
                                             aria-current={conversation.selected ? 'page' : undefined}
                                             aria-label={conversation.title}
                                             className={cn(
-                                                'h-9 w-full cursor-pointer justify-start rounded-[10px] px-3 pr-9 text-sm font-normal text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-100',
+                                                'h-9 w-full cursor-pointer justify-start rounded-[10px] pr-9 pl-[11px] text-sm font-normal text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground disabled:opacity-100',
                                                 !disabled &&
                                                     'group-hover:bg-sidebar-accent group-hover:text-sidebar-accent-foreground group-focus-within:bg-sidebar-accent group-focus-within:text-sidebar-accent-foreground group-has-[[data-state=open]]:bg-sidebar-accent group-has-[[data-state=open]]:text-sidebar-accent-foreground',
                                                 conversation.selected && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'

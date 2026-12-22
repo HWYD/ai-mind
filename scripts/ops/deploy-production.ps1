@@ -1,6 +1,7 @@
 param(
   [switch]$SyncEnv,
   [string]$RedisImage = "",
+  [string]$RustfsImage = "",
   [string]$ServerHost = $env:AI_MIND_DEPLOY_HOST,
   [string]$User = $env:AI_MIND_DEPLOY_USER,
   [int]$Port = 22,
@@ -80,6 +81,7 @@ function Sync-DeployAssets {
   }
 
   Install-RemoteFile -LocalPath (Join-Path $repoRoot "deploy\scripts\redis-production.sh") -RemotePath "$RemoteRoot/scripts/redis-production.sh" -Mode "755"
+  Install-RemoteFile -LocalPath (Join-Path $repoRoot "deploy\scripts\rustfs-production.sh") -RemotePath "$RemoteRoot/scripts/rustfs-production.sh" -Mode "755"
   Install-RemoteFile -LocalPath (Join-Path $repoRoot "deploy\redis\redis.conf") -RemotePath "$RemoteRoot/redis/redis.conf" -Mode "644"
 
   Install-RemoteFile `
@@ -101,6 +103,9 @@ function Sync-DeployAssets {
 if ($RedisImage -and $RedisImage -cnotmatch '^ccr\.ccs\.tencentyun\.com/[a-zA-Z0-9_-]+/ai-mind-redis@sha256:[0-9a-f]{64}$') {
   throw "Invalid TCR Redis digest reference."
 }
+if ($RustfsImage -and $RustfsImage -cnotmatch '^ccr\.ccs\.tencentyun\.com/[a-zA-Z0-9_-]+/ai-mind-rustfs@sha256:[0-9a-f]{64}$') {
+  throw "Invalid TCR RustFS digest reference."
+}
 Sync-DeployAssets
 if ($SyncEnv) {
   Write-Host "SyncEnv enabled. Syncing production env files..."
@@ -114,12 +119,17 @@ set -euo pipefail
 
 cd '__REMOTE_ROOT__'
 export AI_MIND_DEPLOY_ROOT="$PWD"
-unset AI_MIND_REDIS_IMAGE AI_MIND_IMAGE_TAG AI_MIND_POSTGRES_IMAGE_TAG
+unset AI_MIND_REDIS_IMAGE AI_MIND_RUSTFS_IMAGE AI_MIND_IMAGE_TAG AI_MIND_POSTGRES_IMAGE_TAG
 
 if [ -n '__REDIS_IMAGE__' ]; then
   test -f .release.env
   sed -i '/^AI_MIND_REDIS_IMAGE=/d; /^AI_MIND_REDIS_VERSION=/d' .release.env
   printf '\nAI_MIND_REDIS_IMAGE=%s\nAI_MIND_REDIS_VERSION=7.2.16-bookworm\n' '__REDIS_IMAGE__' >> .release.env
+fi
+if [ -n '__RUSTFS_IMAGE__' ]; then
+  test -f .release.env
+  sed -i '/^AI_MIND_RUSTFS_IMAGE=/d' .release.env
+  printf '\nAI_MIND_RUSTFS_IMAGE=%s\n' '__RUSTFS_IMAGE__' >> .release.env
 fi
 bash scripts/redis-production.sh prepare
 
@@ -147,6 +157,7 @@ echo 'Pulling production images...'
 compose config --quiet
 compose pull
 bash scripts/redis-production.sh start </dev/null
+bash scripts/rustfs-production.sh start </dev/null
 
 echo 'Starting local PostgreSQL...'
 if ! compose up -d --wait --wait-timeout 120 postgres; then
@@ -202,12 +213,15 @@ echo 'Checking public MCP boundary, expected 404...'
 curl -I --max-time 20 https://ai.hwyblog.cloud/mcp || true
 
 bash scripts/redis-production.sh verify
+bash scripts/rustfs-production.sh verify
+bash scripts/rustfs-production.sh schedule
 
 echo 'Production deployment completed.'
 '@
 
 $remoteCommand = $remoteCommand.Replace("__REMOTE_ROOT__", $RemoteRoot)
 $remoteCommand = $remoteCommand.Replace("__REDIS_IMAGE__", $RedisImage)
+$remoteCommand = $remoteCommand.Replace("__RUSTFS_IMAGE__", $RustfsImage)
 $remoteCommand = $remoteCommand -replace "`r`n", "`n"
 
 $remoteCommand | ssh -p $Port -i $Key "${User}@${ServerHost}" "bash -s"

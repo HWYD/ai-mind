@@ -95,6 +95,40 @@ enum StreamReplayState {
   degraded
 }
 
+enum GeneratedArtifactKind {
+  image
+  markdown
+}
+
+enum GeneratedArtifactStatus {
+  pending
+  ready
+  deleting
+}
+
+model GeneratedArtifact {
+  id               String                  @id @default(uuid()) @db.Uuid
+  ownerSessionHash String                  @map("owner_session_hash") @db.VarChar(64)
+  sourceRunId      String                  @map("source_run_id") @db.Uuid
+  kind             GeneratedArtifactKind
+  fileName         String                  @map("file_name") @db.VarChar(150)
+  mimeType         String                  @map("mime_type") @db.VarChar(32)
+  byteLength       Int                     @map("byte_length")
+  objectKey        String                  @unique @map("object_key")
+  status           GeneratedArtifactStatus @default(pending)
+  reservedUntil    DateTime                @map("reserved_until") @db.Timestamptz(6)
+  archivedAt       DateTime?               @map("archived_at") @db.Timestamptz(6)
+  expiresAt        DateTime?               @map("expires_at") @db.Timestamptz(6)
+  updatedAt        DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([sourceRunId, kind])
+  @@index([ownerSessionHash, status, expiresAt])
+  @@index([status, reservedUntil])
+  @@index([status, expiresAt])
+  @@index([status, updatedAt])
+  @@map("generated_artifacts")
+}
+
 model AgentRun {
   id                 String                @id @default(uuid()) @db.Uuid
   conversationId     String                @map("conversation_id")

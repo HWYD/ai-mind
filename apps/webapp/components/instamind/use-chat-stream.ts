@@ -581,6 +581,7 @@ export function useChatStream(options: UseChatStreamOptions = {}) {
         streamMessageStateRef.current = {
             ...streamMessageStateRef.current,
             activeStream: createInitialActiveStreamState(),
+            pendingGeneratedFiles: [],
             pendingImageResults: [],
         }
     }

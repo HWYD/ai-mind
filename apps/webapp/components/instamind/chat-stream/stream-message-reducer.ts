@@ -1,7 +1,7 @@
 import type { ChatStreamChunk } from '@ai-mind/stream-core/protocol'
 
 import { normalizeSafeResourceUri } from '@/lib/ai/safe-public-url'
-import type { ImageResultPart, MindMessage, MindMessagePart } from '@/lib/ai/types/message'
+import type { GeneratedFilePart, ImageResultPart, MindMessage, MindMessagePart } from '@/lib/ai/types/message'
 
 import {
     createAgentInterruptPart,
@@ -61,6 +61,7 @@ export interface StreamMessageState {
     activeStream: StreamActiveState
     lastAppliedDurableSequence: number
     messages: MindMessage[]
+    pendingGeneratedFiles: GeneratedFilePart[]
     pendingImageResults: ImageResultPart[]
     terminalState: 'cancelled' | 'completed' | 'failed' | 'rejected' | 'version_mismatch' | null
 }
@@ -95,6 +96,7 @@ export function createStreamMessageState(messages: MindMessage[] = []): StreamMe
         activeStream: createInitialActiveStreamState(),
         lastAppliedDurableSequence: 0,
         messages,
+        pendingGeneratedFiles: [],
         pendingImageResults: [],
         terminalState: null,
     }
@@ -283,7 +285,7 @@ export function reduceStreamChunk(
     const result = reduceStreamChunkInternal(state, chunk, terminalState)
 
     if (result.fatalError) {
-        return { ...result, state: { ...result.state, pendingImageResults: [] } }
+        return { ...result, state: { ...result.state, pendingGeneratedFiles: [], pendingImageResults: [] } }
     }
 
     if (!durableEvent) {
@@ -501,6 +503,20 @@ function reduceStreamChunkInternal(
                 },
             }
         }
+        case 'generated-file-ready': {
+            if (!state.activeStream.messageId || state.terminalState) return { state }
+
+            const { type: _type, partId, ...reference } = chunk
+            return {
+                state: {
+                    ...state,
+                    pendingGeneratedFiles: [
+                        ...state.pendingGeneratedFiles.filter(part => part.artifactId !== reference.artifactId),
+                        { ...reference, id: partId, type: 'generated-file' },
+                    ],
+                },
+            }
+        }
         case 'text-start':
             return applyMessagesAndActiveStream(state, appendActivePartMessages(state, createTextPart('', chunk.partId)), {
                 ...state.activeStream,
@@ -640,6 +656,11 @@ function reduceStreamChunkInternal(
                 for (const image of state.pendingImageResults) {
                     messages = upsertImageResultPart(messages, state.activeStream.messageId, image)
                 }
+                for (const file of state.pendingGeneratedFiles) {
+                    if (!activeMessage?.parts.some(part => part.type === 'generated-file' && part.artifactId === file.artifactId)) {
+                        messages = appendPart(messages, state.activeStream.messageId, file)
+                    }
+                }
             }
 
             return {
@@ -647,6 +668,7 @@ function reduceStreamChunkInternal(
                     ...state,
                     activeStream: createInitialActiveStreamState(),
                     messages: pruneTransientMessages(messages),
+                    pendingGeneratedFiles: [],
                     pendingImageResults: [],
                     terminalState,
                 },

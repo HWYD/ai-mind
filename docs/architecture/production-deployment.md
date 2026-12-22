@@ -100,6 +100,14 @@ repo deploy/env/*.production.env.example    -> server /srv/ai-mind/env/*.product
 
 两条正式发布链路继续调用 `redis-production.sh prepare/start/verify`。应用 ACL 新增 `rate-limit:v1:*` 以及 `EVAL`、`TYPE`、`GET`、`MSET`、`TIME`，复用 `PEXPIREAT`，保留既有 Stream 权限。`verify` 使用短期探针执行脚本写入、双计数读取和过期设置，并验证外部 Key（含 Lua 访问）及管理命令被拒绝。ACL 变化触发现有 Redis 重建流程，升级时计数及短期补流数据会丢失。
 
+## v0.6.5 RustFS 资料空间
+
+- 两条发布路径将固定摘要的 RustFS 1.1.0 镜像发布到 TCR。GitHub Actions 输出 `AI_MIND_RUSTFS_DIGEST`，本地 PowerShell 发布写入 `.release.env` 的 `AI_MIND_RUSTFS_IMAGE`。配置 Webapp 的 `AI_MIND_ARTIFACT_S3_ENDPOINT=http://rustfs:9000` 时启用资料存储。RustFS 只接入 `artifacts` 内网，9000 和 9001 均无需宿主机端口。
+- RustFS 管理凭据写在服务器 `env/rustfs.production.env`，部署脚本使用 Docker 持久卷存储对象。Webapp 环境中设置独立应用凭据、`AI_MIND_ARTIFACT_S3_BUCKET=ai-mind-generated-artifacts` 和同一 Region。应用策略参照 `deploy/rustfs/generated-artifacts.policy.json`，范围为该桶及 `generated/`。凭据样例见 `deploy/env/`。
+- 首次启用前，在生产 Compose 的私有网络启动 `rustfs` 并配置该私有桶、应用用户及其策略。用容器自带的 `rc` 配置桶生命周期，将 `generated/` 的当前对象设置为 7 天到期，桶采用默认不启用版本控制的设置。升级时使用 `rc bucket lifecycle rule list` 核对现有规则。首次引入需先完成存储配置，再打开 Webapp 的 endpoint 配置。RustFS CLI 指令见 [官方文档](https://docs.rustfs.com/en/operations/rc)。
+- 两条发布路径在启用时执行健康检查、测试应用凭据的读写删除，并为部署帐号安装每小时的幂等清理调度。生产宿主机需运行 cron，部署帐号能使用 `crontab`、`flock` 与 Docker。调度复用 Webapp 容器及其配置。停用时移除应用 endpoint 后重新部署，清理命令会跳过停用的配置。
+- 应用在固定 168 小时截止时关闭访问，后台回收可能稍后发生。演练在隔离环境恢复数据库和对象备份，保持资料元数据的原截止时间。上线前确认清理计划有执行记录，且跨会话和过期读取均被拒绝。
+
 ## Current Topology
 
 公网入口：

@@ -53,13 +53,14 @@ describe('capabilities/tool-binding', () => {
         expect(binding.activeToolNames.sort()).toEqual([
             'calculator',
             'city-weather',
+            'create_markdown',
             'datetime',
             'read-url',
             'text-transform',
             'unit-convert',
             'web-search',
         ])
-        expect(binding.activeToolDefinitionMap.size).toBe(7)
+        expect(binding.activeToolDefinitionMap.size).toBe(8)
         expect(binding.activeToolCapabilityIds['city-weather']).toBe('mcp:local:tool:weather-server:city-weather')
         expect(mcpClientManagerMock.listTools).not.toHaveBeenCalled()
     })
@@ -74,6 +75,7 @@ describe('capabilities/tool-binding', () => {
         expect(binding.activeToolNames.sort()).toEqual([
             'calculator',
             'city-weather',
+            'create_markdown',
             'datetime',
             'read-url',
             'text-transform',

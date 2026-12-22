@@ -1,7 +1,7 @@
 import { agentArtifactFormats, agentArtifactKinds } from '@ai-mind/stream-core/protocol'
 import { z } from 'zod'
 
-import { agentGraphDebugSummarySchema } from '@/lib/ai/stream-chunk-schema'
+import { agentGraphDebugSummarySchema, generatedFilePartSchema } from '@/lib/ai/stream-chunk-schema'
 import type { MindMessage } from '@/lib/ai/types/message'
 
 export const LOCAL_CHAT_SCHEMA_VERSION = 2
@@ -257,7 +257,11 @@ const recoverableMessageSchema: z.ZodType<MindMessage> = z
         artifacts: z.array(recoverableArtifactSchema).optional(),
         createdAt: z.string().datetime(),
         id: z.string().min(1),
-        parts: z.array(z.union([recoverablePartSchema, recoverableImageBriefPartSchema, recoverableImageResultPartSchema])).min(1),
+        parts: z
+            .array(
+                z.union([recoverablePartSchema, recoverableImageBriefPartSchema, recoverableImageResultPartSchema, generatedFilePartSchema])
+            )
+            .min(1),
         role: z.union([z.literal('user'), z.literal('assistant')]),
         status: z.literal('completed').optional(),
     })

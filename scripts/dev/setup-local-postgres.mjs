@@ -26,4 +26,4 @@ run('pnpm', ['db:setup:deploy'], {
     },
 })
 
-process.stdout.write(`[dev:db:setup] local database initialization is complete at ${databaseUrl}\n`)
+process.stdout.write('[dev:db:setup] database initialization is complete\n')

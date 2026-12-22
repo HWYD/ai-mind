@@ -8,6 +8,7 @@ import {
 } from './amap/amap-route-tools'
 import { calculatorToolDefinition } from './calculator-tool'
 import { cityWeatherToolDefinition } from './city-weather-tool'
+import { createMarkdownToolDefinition } from './create-markdown-tool'
 import { datetimeToolDefinition } from './datetime-tool'
 import { generateImageToolDefinition } from './generate-image-tool'
 import { type ChatToolDefinition, createChatToolRegistry, type ToolRuntimeScope } from './registry'
@@ -19,6 +20,7 @@ import { webSearchToolDefinition } from './web/web-search-tool'
 
 const chatToolDefinitions: ChatToolDefinition[] = [
     generateImageToolDefinition,
+    createMarkdownToolDefinition,
     amapPoiSearchToolDefinition,
     amapPoiNearbyToolDefinition,
     amapPoiDetailToolDefinition,

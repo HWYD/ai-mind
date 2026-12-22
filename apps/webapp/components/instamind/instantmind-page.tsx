@@ -12,7 +12,9 @@ import { message } from '@/components/ui/message'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ChatModelsInitialState } from '@/lib/ai/models'
 import type { ChatComposerDisplaySegment, ChatComposerPayload } from '@/lib/ai/types/chat'
+import { cn } from '@/lib/utils'
 
+import { ArtifactLibrary } from './artifact-library/artifact-library'
 import { ConversationMobileSelector } from './conversation-session/conversation-mobile-selector'
 import { ConversationSidebar } from './conversation-session/conversation-sidebar'
 import { useConversationSessions } from './conversation-session/use-conversation-sessions'
@@ -79,6 +81,7 @@ function ConversationHydrationErrorState({ onRetry }: { onRetry: () => void }) {
 }
 
 export default function InstantMindPage({ initialChatModelsState }: { initialChatModelsState: ChatModelsInitialState }) {
+    const [activeView, setActiveView] = useState<'chat' | 'artifacts'>('chat')
     const [enableReasoning, setEnableReasoning] = useState(false)
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
     const [interactionLocked, setInteractionLocked] = useState(false)
@@ -327,20 +330,24 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
         }
     }
 
-    function handleCreateConversation() {
+    async function handleCreateConversation() {
         if (nextInteractionLocked || isReadOnlyCache) {
             return false
         }
 
-        return createConversation()
+        const accepted = await createConversation()
+        if (accepted) setActiveView('chat')
+        return accepted
     }
 
-    function handleSelectConversation(conversationId: string) {
+    async function handleSelectConversation(conversationId: string) {
         if (nextInteractionLocked) {
             return false
         }
 
-        return selectConversation(conversationId)
+        const accepted = await selectConversation(conversationId)
+        if (accepted) setActiveView('chat')
+        return accepted
     }
 
     function handleDeleteConversation(conversationId: string) {
@@ -407,6 +414,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
             }}
         >
             <ConversationSidebar
+                activeView={activeView}
                 collapsed={sidebarCollapsed}
                 conversations={conversations}
                 createDisabled={conversationWriteDisabled}
@@ -416,6 +424,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                     void handleCreateConversation()
                 }}
                 onDeleteConversation={handleDeleteConversation}
+                onOpenArtifacts={() => setActiveView('artifacts')}
                 notice={conversationNotice}
                 onProjectLinkCopied={handleProjectLinkCopied}
                 onProjectLinkCopyFailed={handleProjectLinkCopyFailed}
@@ -429,6 +438,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                 data-slot="chat-layout"
             >
                 <ConversationMobileSelector
+                    activeView={activeView}
                     conversations={conversations}
                     createDisabled={conversationWriteDisabled}
                     deleteDisabled={conversationWriteDisabled}
@@ -436,10 +446,11 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                     notice={conversationNotice}
                     onCreateConversation={handleCreateConversation}
                     onDeleteConversation={handleDeleteConversation}
+                    onOpenArtifacts={() => setActiveView('artifacts')}
                     onProjectLinkCopied={handleProjectLinkCopied}
                     onProjectLinkCopyFailed={handleProjectLinkCopyFailed}
                     onSelectConversation={handleSelectConversation}
-                    selectedConversationTitle={selectedConversationTitle}
+                    selectedConversationTitle={activeView === 'artifacts' ? '资料空间' : selectedConversationTitle}
                     turnSettlementRevision={turnSettlementRevision}
                 />
                 <div className="relative min-h-0 flex-1">
@@ -448,10 +459,12 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                         role="region"
                         tabIndex={0}
                         aria-label="聊天记录"
-                        className={[
+                        className={cn(
                             'h-full overscroll-contain',
                             isHistoryLayoutBootstrapping ? 'overflow-y-hidden' : 'overflow-y-auto',
-                        ].join(' ')}
+                            activeView === 'artifacts' && 'invisible'
+                        )}
+                        inert={activeView === 'artifacts'}
                         data-slot="chat-message-viewport"
                         style={{ scrollbarGutter: 'stable both-edges', overflowAnchor: 'none' }}
                     >
@@ -503,7 +516,7 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                             </div>
                         </div>
                     </div>
-                    {isHistoryLayoutBootstrapping ? (
+                    {isHistoryLayoutBootstrapping && activeView === 'chat' ? (
                         <div
                             className="pointer-events-none absolute inset-x-0 top-0 z-10 px-4 pt-0 sm:px-6 lg:px-8 lg:pt-8"
                             data-slot="conversation-entry-layout-skeleton"
@@ -513,11 +526,20 @@ export default function InstantMindPage({ initialChatModelsState }: { initialCha
                             </div>
                         </div>
                     ) : null}
+                    {activeView === 'artifacts' ? (
+                        <div className="absolute inset-0 overflow-y-auto bg-background">
+                            <ArtifactLibrary onClose={() => setActiveView('chat')} />
+                        </div>
+                    ) : null}
                 </div>
             </div>
 
             <div
-                className="pointer-events-none fixed right-0 bottom-0 left-0 z-20 overflow-visible pt-12 pb-4 transition-[left] duration-200 ease-linear lg:left-[var(--conversation-sidebar-width)]"
+                className={cn(
+                    'pointer-events-none fixed right-0 bottom-0 left-0 z-20 overflow-visible pt-12 pb-4 transition-[left] duration-200 ease-linear lg:left-[var(--conversation-sidebar-width)]',
+                    activeView === 'artifacts' && 'invisible'
+                )}
+                inert={activeView === 'artifacts'}
                 data-slot="chat-composer-shell"
             >
                 <div

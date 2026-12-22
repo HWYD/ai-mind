@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 
 import { getPrismaClient } from '@ai-mind/database'
 
+import { publishGeneratedArtifacts } from '@/lib/ai/generated-artifacts'
+
 import {
     type CompletedAssistantMessageCandidate,
     createCompletedAssistantMessageCandidate,
@@ -113,6 +115,15 @@ export class CompletedAssistantMessageStore {
                     run.failureCode !== null
                 ) {
                     throw new CompletedAssistantMessageStoreError('CONFLICT', 'Stream run cannot be completed with this message.')
+                }
+
+                const artifactIds = persistedCandidate.parts.flatMap(part => (part.type === 'generated-file' ? [part.artifactId] : []))
+                if (artifactIds.length > 0) {
+                    await publishGeneratedArtifacts(transaction, {
+                        artifactIds,
+                        ownerSessionHash: persistedCandidate.ownerSessionHash,
+                        sourceRunId: run.id,
+                    })
                 }
 
                 const message = await transaction.completedAssistantMessage.create({

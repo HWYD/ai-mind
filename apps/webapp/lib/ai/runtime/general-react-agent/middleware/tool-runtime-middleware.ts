@@ -112,6 +112,20 @@ export async function executeGeneralReActToolCall(input: {
             })
         }
     }
+    if (validation.toolCall.name === 'create_markdown') {
+        if (input.context.markdownGenerationRequest.attempted) {
+            return await rejectedObservationCommand({
+                callId,
+                content: '本轮已申请过 Markdown 文件，不能再次申请。',
+                definition,
+                context: input.context,
+                ordinal: admission.ordinal,
+                status: 'duplicate',
+                toolName: validation.toolCall.name,
+            })
+        }
+        input.context.markdownGenerationRequest.attempted = true
+    }
 
     let validatedToolCall = validation.toolCall
     try {

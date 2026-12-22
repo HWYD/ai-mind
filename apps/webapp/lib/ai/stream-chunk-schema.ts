@@ -46,6 +46,43 @@ export const imageResultReadyChunkSchema = imageResultMetadataSchema.safeExtend(
     partId: z.string().min(1),
 })
 
+export const generatedFileMetadataSchema = strictObject({
+    runId: z.string().min(1),
+    artifactId: z.uuid(),
+    kind: z.enum(['image', 'markdown']),
+    fileName: z
+        .string()
+        .trim()
+        .min(1)
+        .max(160)
+        .regex(/^[^\\/\r\n]+$/),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'text/markdown']),
+    byteLength: z
+        .number()
+        .int()
+        .positive()
+        .max(20 * 1024 * 1024),
+    archivedAt: z.string().datetime({ offset: true }),
+    expiresAt: z.string().datetime({ offset: true }),
+}).superRefine((file, context) => {
+    if ((file.kind === 'markdown') !== (file.mimeType === 'text/markdown')) {
+        context.addIssue({ code: 'custom', message: 'File MIME type must match kind.', path: ['mimeType'] })
+    }
+    if (Date.parse(file.expiresAt) <= Date.parse(file.archivedAt)) {
+        context.addIssue({ code: 'custom', message: 'File expiration must follow archival.', path: ['expiresAt'] })
+    }
+})
+
+export const generatedFileReadyChunkSchema = generatedFileMetadataSchema.safeExtend({
+    type: z.literal('generated-file-ready'),
+    partId: z.string().min(1),
+})
+
+export const generatedFilePartSchema = generatedFileMetadataSchema.safeExtend({
+    type: z.literal('generated-file'),
+    id: z.string().min(1),
+})
+
 const publicSourceUrlSchema = z
     .string()
     .trim()
@@ -433,6 +470,7 @@ const baseChatStreamChunkSchema = z.discriminatedUnion('type', [
         summary: imageBriefSummarySchema,
     }),
     imageResultReadyChunkSchema,
+    generatedFileReadyChunkSchema,
     strictObject({
         type: z.literal('text-start'),
         partId: z.string().min(1),
@@ -628,10 +666,13 @@ const chatStreamEnvelopeBaseSchema = z
     .strict()
 
 export const chatStreamEventEnvelopeSchema = chatStreamEnvelopeBaseSchema.superRefine((envelope, context) => {
-    if (envelope.payload.type === 'image-result-ready' && envelope.payload.runId !== envelope.runId) {
+    if (
+        (envelope.payload.type === 'image-result-ready' || envelope.payload.type === 'generated-file-ready') &&
+        envelope.payload.runId !== envelope.runId
+    ) {
         context.addIssue({
             code: 'custom',
-            message: 'Image result must belong to the envelope run.',
+            message: 'File result must belong to the envelope run.',
             path: ['payload', 'runId'],
         })
     }

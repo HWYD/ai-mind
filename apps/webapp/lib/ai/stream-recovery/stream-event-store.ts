@@ -1,6 +1,7 @@
-import { getPrismaClient } from '@ai-mind/database'
+import { getPrismaClient, type Prisma } from '@ai-mind/database'
 import { streamProtocolVersion } from '@ai-mind/stream-core/protocol'
 
+import { publishGeneratedArtifacts } from '@/lib/ai/generated-artifacts'
 import {
     type StreamEventEnvelopeDto,
     streamEventEnvelopeSchema,
@@ -83,6 +84,7 @@ export type AppendStreamEventInput = {
 
 export type AppendStreamEventsOptions = {
     deadlineAtMs?: number
+    generatedArtifactIds?: readonly string[]
 }
 
 export type ReplayStreamEventsInput = {
@@ -151,7 +153,10 @@ type StreamEventStorePrismaClient = {
     streamEvent: StreamEventDelegate
     $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>
     $transaction<T>(
-        callback: (transaction: Pick<StreamEventStorePrismaClient, '$queryRaw' | 'streamEvent' | 'streamRun'>) => Promise<T>,
+        callback: (
+            transaction: Pick<StreamEventStorePrismaClient, '$queryRaw' | 'streamEvent' | 'streamRun'> &
+                Partial<Pick<Prisma.TransactionClient, 'generatedArtifact'>>
+        ) => Promise<T>,
         options?: { maxWait: number; timeout: number }
     ): Promise<T>
 }
@@ -304,6 +309,21 @@ export class StreamEventStore {
             const terminal = lastEnvelope.terminal === true
             const terminalError = terminal && lastEnvelope.payload.type === 'error' ? lastEnvelope.payload : undefined
             const lastSequence = lastEnvelope.sequence
+
+            if (lastEnvelope.terminalState === 'completed' && options.generatedArtifactIds?.length) {
+                if (run.kind !== 'image_generation' || run.cancelRequestedAt || !transaction.generatedArtifact) {
+                    throw new StreamEventStoreError('STREAM_EVENT_INVALID', 'Generated files cannot publish for this run.')
+                }
+
+                await publishGeneratedArtifacts(
+                    { generatedArtifact: transaction.generatedArtifact },
+                    {
+                        artifactIds: options.generatedArtifactIds,
+                        ownerSessionHash: run.ownerSessionHash,
+                        sourceRunId: run.id,
+                    }
+                )
+            }
 
             await transaction.streamRun.update({
                 data: {

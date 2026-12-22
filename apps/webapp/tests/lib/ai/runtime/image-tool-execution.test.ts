@@ -37,8 +37,9 @@ const input = { aspectRatio: 'square' as const, prompt: 'a cat' }
 describe('image Tool execution', () => {
     it('calls Provider once and returns only real safe image metadata for delivery', async () => {
         const { service, provider, options, repository } = setup()
-        const result = await service.generate(input, options)
+        const result = await service.generate({ ...input, fileName: '海边的橘猫' }, options)
         expect(provider.generate).toHaveBeenCalledOnce()
+        expect(provider.generate).toHaveBeenCalledWith(input, { signal: options.signal })
         expect(repository.markGenerationStarted).toHaveBeenCalledWith('parent')
         expect(result).toMatchObject({
             observation: { status: 'generated', runId: 'parent' },

@@ -9,6 +9,7 @@ import { z } from 'zod'
 
 import {
     chatStreamEventEnvelopeSchema as streamEventEnvelopeSchema,
+    generatedFilePartSchema,
     imageResultMetadataSchema,
     publicSourceRecordSchema,
     streamLifecyclePayloadSchema,
@@ -90,12 +91,22 @@ export const completedAssistantPartsSchema = z
                 })
                 .strict(),
             imageResultMetadataSchema.safeExtend({ id: completedDisplayString, type: z.literal('image-result') }),
+            generatedFilePartSchema,
         ])
     )
     .min(1)
-    .refine(parts => parts.some(part => part.type === 'text'), { message: 'A completed answer requires public text.' })
-    .refine(parts => parts.filter(part => part.type === 'image-result').length <= 1, {
-        message: 'A completed answer permits at most one image.',
+    .refine(parts => parts.some(part => part.type === 'text' || part.type === 'generated-file'), {
+        message: 'A completed answer requires public text or a generated file.',
+    })
+    .refine(
+        parts =>
+            parts.filter(part => part.type === 'image-result' || (part.type === 'generated-file' && part.kind === 'image')).length <= 1,
+        {
+            message: 'A completed answer permits at most one image.',
+        }
+    )
+    .refine(parts => parts.filter(part => part.type === 'generated-file' && part.kind === 'markdown').length <= 1, {
+        message: 'A completed answer permits at most one Markdown file.',
     })
 
 export const completedRunFinalStateSchema = z

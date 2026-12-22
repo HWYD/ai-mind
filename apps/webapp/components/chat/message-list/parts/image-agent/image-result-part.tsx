@@ -3,19 +3,20 @@
 import { Download, ImageOff } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
+import { artifactContentPath, artifactRemovedEvent, isArtifactUnavailable } from '@/components/instamind/artifact-library/artifact-access'
 import { readLocalImageResultCache, writeLocalImageResultCache } from '@/components/instamind/local-chat-persistence/store'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { AspectRatio } from '@/components/ui/aspect-ratio'
 import { Button } from '@/components/ui/button'
-import type { ImageBriefPart, ImageResultPart as ImageResultPartModel } from '@/lib/ai/types/message'
+import type { GeneratedFilePart, ImageBriefPart, ImageResultPart as ImageResultPartModel } from '@/lib/ai/types/message'
 
 import { ImageGenerationPreviewPlaceholder } from './image-generation-preview-placeholder'
 
 type ResultState =
     | { status: 'idle' | 'loading' }
-    | { height: number; objectUrl: string; source: 'cache' | 'temporary'; status: 'ready'; width: number }
+    | { height: number; objectUrl: string; status: 'ready'; width: number }
     | { message: string; status: 'error' }
-    | { status: 'expired' }
+    | { status: 'expired' | 'removed' }
 
 export function ImageGenerationLoadingResultCard({
     aspectRatio,
@@ -45,79 +46,112 @@ export function ImageResultPart({
     brief?: ImageBriefPart
     conversationId?: string
     enabled: boolean
-    part: ImageResultPartModel
+    part: ImageResultPartModel | GeneratedFilePart
 }) {
     const [state, setState] = useState<ResultState>({ status: 'idle' })
     const alt = useMemo(() => createSafeImageAlt(brief), [brief])
+    const { expiresAt, mimeType, runId } = part
+    const artifactId = part.type === 'generated-file' ? part.artifactId : undefined
+    const contentPath = part.type === 'generated-file' ? artifactContentPath(part.artifactId) : part.contentPath
+    const fileName = part.type === 'generated-file' ? part.fileName : part.suggestedFileName
+    const width = part.type === 'image-result' ? part.width : undefined
+    const height = part.type === 'image-result' ? part.height : undefined
 
     useEffect(() => {
+        if (!enabled) return
+
         const controller = new AbortController()
+        const deadline = Date.parse(expiresAt)
         let objectUrl: string | undefined
         let active = true
 
-        async function preparePreview(blob: Blob, source: 'cache' | 'temporary') {
+        function releasePreview() {
+            active = false
+            controller.abort()
+            if (objectUrl) {
+                URL.revokeObjectURL(objectUrl)
+                objectUrl = undefined
+            }
+        }
+
+        function removePreview(status: 'expired' | 'removed') {
+            if (!active) return
+            releasePreview()
+            setState({ status })
+        }
+
+        function handleArtifactRemoved(event: Event) {
+            if (event instanceof CustomEvent && event.detail === artifactId) removePreview('removed')
+        }
+
+        const expiryTimer = artifactId ? window.setTimeout(() => removePreview('expired'), Math.max(0, deadline - Date.now())) : undefined
+        if (artifactId) window.addEventListener(artifactRemovedEvent, handleArtifactRemoved)
+
+        async function preparePreview(blob: Blob) {
             const url = URL.createObjectURL(blob)
             objectUrl = url
             const image = new Image()
             image.src = url
             await image.decode()
             if (!active) return false
+            if (artifactId && Date.now() >= deadline) {
+                removePreview('expired')
+                return false
+            }
 
-            setState({ height: image.naturalHeight, objectUrl: url, source, status: 'ready', width: image.naturalWidth })
+            setState({ height: image.naturalHeight, objectUrl: url, status: 'ready', width: image.naturalWidth })
             return true
         }
 
         void (async () => {
             await Promise.resolve()
-            if (!active || !enabled) {
+            if (!active) {
                 return
             }
 
             setState({ status: 'loading' })
 
-            const cachedResult = await readLocalImageResultCache(part.runId, conversationId)
+            const cachedResult = artifactId ? undefined : await readLocalImageResultCache(runId, conversationId)
 
             if (!active) {
                 return
             }
 
             try {
-                if (cachedResult.status === 'valid') {
-                    await preparePreview(cachedResult.data.blob, 'cache')
+                if (cachedResult?.status === 'valid') {
+                    await preparePreview(cachedResult.data.blob)
                     return
                 }
 
-                if (Date.parse(part.expiresAt) <= Date.now()) {
-                    setState({ status: 'expired' })
+                if (deadline <= Date.now()) {
+                    removePreview('expired')
                     return
                 }
 
-                const response = await fetch(part.contentPath, { signal: controller.signal })
+                const response = await fetch(contentPath, { signal: controller.signal, ...(artifactId ? { cache: 'no-store' } : {}) })
                 if (!response.ok) {
+                    if (artifactId && isArtifactUnavailable(response.status)) {
+                        removePreview(response.status === 410 ? 'expired' : 'removed')
+                        return
+                    }
                     const payload = (await response.json().catch(() => null)) as { code?: string } | null
                     throw new ImageContentFetchError(payload?.code)
                 }
 
                 const blob = await response.blob()
-                if (!active || !(await preparePreview(blob, 'temporary'))) return
+                if (!active || !(await preparePreview(blob)) || artifactId) return
 
-                const mimeType = resolveImageMimeType(part, blob)
+                const imageMimeType = resolveImageMimeType(mimeType ?? blob.type)
 
-                if (!mimeType) {
+                if (!imageMimeType) {
                     return
                 }
 
                 void writeLocalImageResultCache({
                     blob,
                     conversationId,
-                    mimeType,
-                    runId: part.runId,
-                }).then(result => {
-                    if (active && result.status === 'written') {
-                        setState(current =>
-                            current.status === 'ready' && current.objectUrl === objectUrl ? { ...current, source: 'cache' } : current
-                        )
-                    }
+                    mimeType: imageMimeType,
+                    runId,
                 })
             } catch (error) {
                 if (!active || (error instanceof DOMException && error.name === 'AbortError')) {
@@ -127,23 +161,21 @@ export function ImageResultPart({
                 setState(
                     error instanceof ImageContentFetchError && error.code === 'IMAGE_RESULT_EXPIRED'
                         ? { status: 'expired' }
-                        : { message: imageContentErrorMessage(error), status: 'error' }
+                        : { message: artifactId ? '图片暂时无法读取，请稍后重试。' : imageContentErrorMessage(error), status: 'error' }
                 )
             }
         })()
 
         return () => {
-            active = false
-            controller.abort()
-            if (objectUrl) {
-                URL.revokeObjectURL(objectUrl)
-            }
+            releasePreview()
+            window.clearTimeout(expiryTimer)
+            if (artifactId) window.removeEventListener(artifactRemovedEvent, handleArtifactRemoved)
         }
-    }, [conversationId, enabled, part, part.contentPath, part.expiresAt, part.mimeType, part.runId])
+    }, [artifactId, contentPath, conversationId, enabled, expiresAt, mimeType, runId])
 
     if (state.status === 'idle' || state.status === 'loading') {
-        return part.width && part.height ? (
-            <ImageGenerationLoadingResultCard height={part.height} width={part.width} />
+        return width && height ? (
+            <ImageGenerationLoadingResultCard height={height} width={width} />
         ) : (
             <ImageGenerationPreviewPlaceholder className="w-full max-w-[320px]" />
         )
@@ -167,15 +199,32 @@ export function ImageResultPart({
                         variant="secondary"
                         className="absolute right-2 bottom-2 rounded-full opacity-0 shadow-sm transition-opacity group-hover/image:opacity-100 focus-within:opacity-100 max-md:opacity-100"
                     >
-                        <a href={state.objectUrl} download={part.suggestedFileName} aria-label="下载生成图片">
+                        <a
+                            href={state.objectUrl}
+                            download={fileName}
+                            aria-label="下载生成图片"
+                            onClick={event => {
+                                if (artifactId && Date.now() >= Date.parse(expiresAt)) event.preventDefault()
+                            }}
+                        >
                             <Download />
                         </a>
                     </Button>
                 </div>
             ) : null}
-            {state.status === 'expired' ? <ExpiredImagePlaceholder aspectRatio={brief?.summary.aspectRatio} part={part} /> : null}
+            {part.type === 'image-result' && state.status === 'expired' ? (
+                <ExpiredImagePlaceholder aspectRatio={brief?.summary.aspectRatio} part={part} />
+            ) : null}
+            {part.type === 'generated-file' && (state.status === 'expired' || state.status === 'removed') ? (
+                <p
+                    role="status"
+                    className="max-w-lg rounded-xl border border-border px-3 py-2 text-sm wrap-break-word text-muted-foreground"
+                >
+                    {fileName} · {state.status === 'expired' ? '文件已过期' : '文件已删除或不可用'}
+                </p>
+            ) : null}
             {state.status === 'error' ? (
-                <ImageErrorPlaceholder aspectRatio={brief?.summary.aspectRatio} message={state.message} part={part} />
+                <ImageErrorPlaceholder aspectRatio={brief?.summary.aspectRatio} height={height} message={state.message} width={width} />
             ) : null}
         </div>
     )
@@ -197,7 +246,7 @@ function createSafeImageAlt(brief?: ImageBriefPart): string {
     return `AI Mind 生成的图片：${subjects}${scene}`
 }
 
-function previewRatio(part: ImageResultPartModel, aspectRatio?: ImageBriefPart['summary']['aspectRatio']): number {
+function previewRatio(part: { height?: number; width?: number }, aspectRatio?: ImageBriefPart['summary']['aspectRatio']): number {
     return part.width && part.height
         ? part.width / part.height
         : aspectRatio === 'landscape'
@@ -207,9 +256,7 @@ function previewRatio(part: ImageResultPartModel, aspectRatio?: ImageBriefPart['
             : 1
 }
 
-function resolveImageMimeType(part: ImageResultPartModel, blob: Blob): 'image/jpeg' | 'image/png' | 'image/webp' | null {
-    const mimeType = part.mimeType ?? blob.type
-
+function resolveImageMimeType(mimeType: string): 'image/jpeg' | 'image/png' | 'image/webp' | null {
     return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : null
 }
 
@@ -236,16 +283,18 @@ function ExpiredImagePlaceholder({
 
 function ImageErrorPlaceholder({
     aspectRatio,
+    height,
     message,
-    part,
+    width,
 }: {
     aspectRatio?: ImageBriefPart['summary']['aspectRatio']
+    height?: number
     message: string
-    part: ImageResultPartModel
+    width?: number
 }) {
     return (
         <AspectRatio
-            ratio={previewRatio(part, aspectRatio)}
+            ratio={previewRatio({ height, width }, aspectRatio)}
             className="max-w-lg overflow-hidden rounded-lg border border-dashed border-destructive/40 bg-destructive/5"
         >
             <div className="flex size-full items-center p-4">

@@ -4,8 +4,9 @@ import { type ToolCall, ToolMessage } from '@langchain/core/messages'
 import { createId } from '@/lib/ai/create-id'
 import { isAbortError } from '@/lib/ai/error-utils'
 import { MCPHostError } from '@/lib/ai/mcp/protocol/errors'
-import { imageResultReadyChunkSchema } from '@/lib/ai/stream-chunk-schema'
+import { generatedFileReadyChunkSchema, imageResultReadyChunkSchema } from '@/lib/ai/stream-chunk-schema'
 import { type ToolExecutionPolicy, toolExecutionProfiles, type ToolRuntimeScope, toolSupportsRuntimeScope } from '@/lib/ai/tools'
+import { markdownFallbackSchema } from '@/lib/ai/tools/create-markdown-tool'
 
 import { throwIfAborted, writeStreamErrorChunk } from '../stream-errors'
 import type { ChatExecutionContext, ExecutedToolResult, ToolValidationError, WriteChunk } from '../types'
@@ -442,7 +443,7 @@ async function invokeStandardToolAttempt(
                     signal: attemptController.signal,
                     ...(toolDefinition.executionPolicy.kind === 'standard-tool' &&
                     toolDefinition.executionPolicy.profile === 'artifact-generation'
-                        ? { configurable: { imageGeneration: context.imageGeneration } }
+                        ? { configurable: { imageGeneration: context.imageGeneration, markdownRun: context.streamRecovery } }
                         : {}),
                 }
             ),
@@ -592,7 +593,31 @@ export async function executeToolCall(
             if (toolCall.name === 'generate_image' && ToolMessage.isInstance(result)) {
                 // 只有已赢得 attempt 竞速的结果才能进入公开流和完成回答。
                 throwIfAborted(context.signal)
-                await writeChunk(imageResultReadyChunkSchema.parse(result.artifact))
+                const file = generatedFileReadyChunkSchema.safeParse(result.artifact)
+                await writeChunk(file.success ? file.data : imageResultReadyChunkSchema.parse(result.artifact))
+            }
+            if (toolCall.name === 'create_markdown' && ToolMessage.isInstance(result)) {
+                throwIfAborted(context.signal)
+                const fallback = markdownFallbackSchema.safeParse(result.artifact)
+                if (fallback.success) {
+                    const fallbackPartId = createId()
+                    await writeChunk({ type: 'text-start', partId: fallbackPartId })
+                    await writeChunk({
+                        type: 'text-delta',
+                        partId: fallbackPartId,
+                        delta:
+                            fallback.data.reason === 'quota'
+                                ? '资料空间配额已满，Markdown 正文如下。\n\n'
+                                : '归档失败，Markdown 正文如下。\n\n',
+                    })
+                    const markdown = fallback.data.markdown
+                    for (let offset = 0; offset < markdown.length; offset += 8192) {
+                        await writeChunk({ type: 'text-delta', partId: fallbackPartId, delta: markdown.slice(offset, offset + 8192) })
+                    }
+                    await writeChunk({ type: 'text-end', partId: fallbackPartId })
+                } else {
+                    await writeChunk(generatedFileReadyChunkSchema.parse(result.artifact))
+                }
             }
             const toolMessage = new ToolMessage({
                 content: output,

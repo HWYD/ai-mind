@@ -1,6 +1,23 @@
 name: ai-mind-local
 
 services:
+  rustfs:
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ai-mind-rustfs-local
+      RUSTFS_SECRET_KEY: ai-mind-rustfs-local-only-password
+      RUSTFS_CONSOLE_ENABLE: "false"
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - ai-mind-rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   postgres:
     build:
       context: ..
@@ -48,3 +65,4 @@ services:
 
 volumes:
   ai-mind-postgres-data:
+  ai-mind-rustfs-data:

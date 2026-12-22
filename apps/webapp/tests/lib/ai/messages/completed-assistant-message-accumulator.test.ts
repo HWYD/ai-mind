@@ -86,6 +86,40 @@ describe('completed-assistant-message-accumulator', () => {
         ).toThrow()
     })
 
+    it('recovers one saved image and one Markdown file without duplicating replayed references', () => {
+        const accumulator = new CompletedAssistantMessageAccumulator(accumulatorInput)
+        const baseFile = {
+            type: 'generated-file-ready' as const,
+            runId: 'run_1',
+            archivedAt: '2026-12-13T10:10:00.000Z',
+            expiresAt: '2026-12-20T10:10:00.000Z',
+            byteLength: 42,
+        }
+        const savedImage = {
+            ...baseFile,
+            partId: 'saved-image',
+            artifactId: '4017daa4-f344-4128-922a-6f94c2296ae9',
+            kind: 'image' as const,
+            mimeType: 'image/png' as const,
+            fileName: '图像.png',
+        }
+        const markdown = {
+            ...baseFile,
+            partId: 'saved-markdown',
+            artifactId: '18489717-e3f0-49db-8479-1ffda4e9a75a',
+            kind: 'markdown' as const,
+            mimeType: 'text/markdown' as const,
+            fileName: '文档.md',
+        }
+        for (const [index, chunk] of [savedImage, markdown, { ...markdown, partId: 'duplicate' }].entries()) {
+            accumulator.appendEnvelope(envelope(index + 1, chunk))
+        }
+        expect(accumulator.createCandidate().parts).toEqual([
+            expect.objectContaining({ type: 'generated-file', artifactId: savedImage.artifactId, kind: 'image' }),
+            expect.objectContaining({ type: 'generated-file', artifactId: markdown.artifactId, kind: 'markdown' }),
+        ])
+    })
+
     it('accumulates interleaved projected text events in first-part order and ignores non-text public events', () => {
         const accumulator = new CompletedAssistantMessageAccumulator(accumulatorInput)
         const payloads: StreamEventEnvelopeDto['payload'][] = [

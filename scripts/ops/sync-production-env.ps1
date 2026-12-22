@@ -58,6 +58,10 @@ $files = @(
   }
 )
 
+if (Test-Path -LiteralPath (Join-Path $SecretDir "rustfs.production.env") -PathType Leaf) {
+  $files += @{ Local = "rustfs.production.env"; Remote = "env/rustfs.production.env"; Mode = "600" }
+}
+
 Write-Host "Checking local production env files..."
 
 foreach ($file in $files) {

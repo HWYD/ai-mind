@@ -257,6 +257,22 @@ export interface ImageResultReadyChunk {
     width?: number
 }
 
+export type GeneratedArtifactKind = 'image' | 'markdown'
+export type GeneratedArtifactMimeType = 'image/jpeg' | 'image/png' | 'image/webp' | 'text/markdown'
+
+export interface GeneratedFileReadyChunk {
+    type: 'generated-file-ready'
+    partId: string
+    runId: string
+    artifactId: string
+    kind: GeneratedArtifactKind
+    fileName: string
+    mimeType: GeneratedArtifactMimeType
+    byteLength: number
+    archivedAt: string
+    expiresAt: string
+}
+
 export interface TextStartChunk {
     type: 'text-start'
     partId: string
@@ -527,6 +543,7 @@ export type ChatStreamChunk =
     | WorkflowProgressEndChunk
     | ImageBriefChunk
     | ImageResultReadyChunk
+    | GeneratedFileReadyChunk
     | TextStartChunk
     | TextDeltaChunk
     | TextEndChunk

@@ -3,6 +3,7 @@ import { type ImageGenerationProvider, ImageProviderError, SeedreamImageProvider
 import { throwIfAborted } from '../stream-errors'
 import type { ChatExecutionContext } from '../types'
 import { ImageGenerationAdmission } from './image-generation-admission'
+import { stageGeneratedImage } from './image-generation-archive'
 import { ImageGenerationRunRepository } from './image-generation-run-repository'
 import { createImageResultReadyChunk } from './stream/image-generation-output'
 
@@ -22,6 +23,7 @@ export class ImageToolExecution {
         }
     ): ReturnType<NonNullable<ChatExecutionContext['imageGeneration']>['generate']> {
         const { context, signal } = options
+        const { aspectRatio, prompt, fileName } = input
         const recovery = context.streamRecovery
         if (!recovery || !context.clientIp || !context.sessionId || !context.validatedConversationId) {
             throw new Error('当前生图执行上下文不可用。')
@@ -48,7 +50,7 @@ export class ImageToolExecution {
             }
             throwIfAborted(signal)
             // 新 Tool 只调用 Provider 一次，重试策略仅属于旧专用入口。
-            const result = await this.provider.generate(input, { signal })
+            const result = await this.provider.generate({ aspectRatio, prompt }, { signal })
             throwIfAborted(signal)
             const published = await this.repository.publishResult({
                 providerRequestId: result.providerRequestId,
@@ -61,17 +63,28 @@ export class ImageToolExecution {
             })
             throwIfAborted(signal)
             if (!published?.providerResultExpiresAt) throw new Error('生图结果未能发布。')
-            const imageResult = createImageResultReadyChunk({
-                expiresAt: published.providerResultExpiresAt,
-                height: result.height,
-                mimeType: result.mimeType,
+            const generatedFile = await stageGeneratedImage({
+                ownerSessionHash: recovery.ownerSessionHash,
                 runId: recovery.runId,
-                suggestedFileName: `ai-mind-image-${recovery.runId}.png`,
-                width: result.width,
+                providerUrl: result.providerUrl,
+                expiresAt: published.providerResultExpiresAt,
+                fileName,
+                signal,
             })
+            throwIfAborted(signal)
             return {
-                imageResult,
+                imageResult:
+                    (generatedFile === 'quota' ? null : generatedFile) ??
+                    createImageResultReadyChunk({
+                        expiresAt: published.providerResultExpiresAt,
+                        height: result.height,
+                        mimeType: result.mimeType,
+                        runId: recovery.runId,
+                        suggestedFileName: `ai-mind-image-${recovery.runId}.png`,
+                        width: result.width,
+                    }),
                 observation: {
+                    archiveStatus: generatedFile === 'quota' ? 'quota' : generatedFile ? 'staged' : 'fallback',
                     status: 'generated',
                     runId: recovery.runId,
                     mimeType: result.mimeType,

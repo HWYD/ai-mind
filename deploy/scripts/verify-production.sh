@@ -166,6 +166,11 @@ if grep -q '^AI_MIND_REDIS_IMAGE=' "$RELEASE_ENV_FILE" || grep -q '^  redis:' "$
         check "Redis 镜像、资源、健康与应用认证" fail
     fi
 fi
+if bash "$DEPLOY_ROOT/scripts/rustfs-production.sh" verify; then
+    check "RustFS 健康和应用读写（启用时）" ok
+else
+    check "RustFS 健康和应用读写（启用时）" fail
+fi
 check "渲染后的镜像包含 ccr.ccs.tencentyun.com" "$(printf '%s\n' "$CONFIG_OUTPUT" | grep -q 'ccr.ccs.tencentyun.com' && echo ok || echo fail)"
 check "渲染后的 postgres 镜像使用 ai-mind-postgres-pgvector" "$(printf '%s\n' "$CONFIG_OUTPUT" | grep -q 'ai-mind-postgres-pgvector' && echo ok || echo fail)"
 check "渲染后的 postgres 镜像不再使用 postgres:16-bookworm" "$(printf '%s\n' "$CONFIG_OUTPUT" | grep -q 'postgres:16-bookworm' && echo fail || echo ok)"

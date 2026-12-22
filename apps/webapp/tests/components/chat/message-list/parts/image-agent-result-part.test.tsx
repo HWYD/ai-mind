@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ImageBriefPart } from '@/components/chat/message-list/parts/image-agent/image-brief-part'
 import { ImageResultPart } from '@/components/chat/message-list/parts/image-agent/image-result-part'
-import type { ImageBriefPart as ImageBriefPartModel, ImageResultPart as ImageResultPartModel } from '@/lib/ai/types/message'
+import { artifactRemovedEvent } from '@/components/instamind/artifact-library/artifact-access'
+import type {
+    GeneratedFilePart,
+    ImageBriefPart as ImageBriefPartModel,
+    ImageResultPart as ImageResultPartModel,
+} from '@/lib/ai/types/message'
 
 const localImageCacheMocks = vi.hoisted(() => ({
     readLocalImageResultCache: vi.fn(),
@@ -47,6 +52,8 @@ function createResult(): ImageResultPartModel {
 
 afterEach(() => {
     cleanup()
+    vi.useRealTimers()
+    vi.clearAllMocks()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
 })
@@ -109,6 +116,46 @@ describe('image message parts', () => {
         )
 
         unmount()
+        expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:preview')
+    })
+
+    it.each(['expiry', 'deletion'] as const)('previews the archived image until %s without persisting a local copy', async removal => {
+        vi.useFakeTimers()
+        const part: GeneratedFilePart = {
+            id: 'image-archive-1',
+            artifactId: 'artifact-1',
+            runId: 'run-1',
+            type: 'generated-file',
+            kind: 'image',
+            mimeType: 'image/png',
+            fileName: 'cat.png',
+            byteLength: 100,
+            archivedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 60000).toISOString(),
+        }
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response('image'))
+        vi.stubGlobal('fetch', fetchMock)
+        vi.stubGlobal('URL', { ...URL, createObjectURL: createObjectUrlMock, revokeObjectURL: revokeObjectUrlMock })
+
+        await act(async () => render(<ImageResultPart enabled part={part} />))
+
+        expect(screen.getByRole('img').getAttribute('src')).toBe('blob:preview')
+        expect(screen.getByRole('link', { name: '下载生成图片' }).getAttribute('download')).toBe('cat.png')
+        expect(fetchMock).toHaveBeenCalledWith('/api/chat/artifacts/artifact-1/content', {
+            cache: 'no-store',
+            signal: expect.any(AbortSignal),
+        })
+        expect(localImageCacheMocks.readLocalImageResultCache).not.toHaveBeenCalled()
+        expect(localImageCacheMocks.writeLocalImageResultCache).not.toHaveBeenCalled()
+
+        await act(async () => {
+            if (removal === 'expiry') await vi.advanceTimersByTimeAsync(60000)
+            else window.dispatchEvent(new CustomEvent(artifactRemovedEvent, { detail: part.artifactId }))
+        })
+
+        expect(screen.queryByRole('img')).toBeNull()
+        expect(screen.queryByRole('link', { name: '下载生成图片' })).toBeNull()
+        expect(screen.getByRole('status').textContent).toContain(removal === 'expiry' ? '文件已过期' : '文件已删除')
         expect(revokeObjectUrlMock).toHaveBeenCalledWith('blob:preview')
     })
 

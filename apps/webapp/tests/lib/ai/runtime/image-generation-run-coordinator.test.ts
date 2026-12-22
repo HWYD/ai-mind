@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type ImageGenerationProvider, ImageProviderError, type InternalTemporaryImageResult } from '@/lib/ai/image-provider'
 import type { ImagePlanningModel } from '@/lib/ai/runtime/image-generation-agent/graph/nodes/planning-model'
+import * as imageGenerationArchive from '@/lib/ai/runtime/image-generation-agent/image-generation-archive'
 import { ImageGenerationRunCoordinator } from '@/lib/ai/runtime/image-generation-agent/image-generation-run-coordinator'
 import type { ImageGenerationRunRepository } from '@/lib/ai/runtime/image-generation-agent/image-generation-run-repository'
 
@@ -10,7 +11,15 @@ function createPlanningModel(): ImagePlanningModel {
     return {
         invoke: vi.fn(async input => {
             if (input.schemaName === 'ImageBrief') {
-                return { aspectRatio: 'square', assumptions: [], avoid: [], intent: 'cat', mustInclude: [], subjects: ['cat'] }
+                return {
+                    aspectRatio: 'square',
+                    assumptions: [],
+                    avoid: [],
+                    intent: 'cat',
+                    mustInclude: [],
+                    subjects: ['橘猫'],
+                    scene: '阳台晒太阳',
+                }
             }
 
             if (input.schemaName === 'ImagePromptDraft') {
@@ -47,6 +56,7 @@ describe('ImageGenerationRunCoordinator', () => {
     it('keeps the generation step running beyond 120 seconds and emits safe stage and total durations on completion', async () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date('2026-08-01T12:00:00.000Z'))
+        const archive = vi.spyOn(imageGenerationArchive, 'stageGeneratedImage').mockResolvedValue(null)
 
         let resolveGeneration: ((value: InternalTemporaryImageResult) => void) | undefined
         const generate = vi.fn<ImageGenerationProvider['generate']>(
@@ -80,6 +90,8 @@ describe('ImageGenerationRunCoordinator', () => {
 
         resolveGeneration?.({ providerUrl: 'https://example.com/generated.png' })
         await run
+
+        expect(archive).toHaveBeenCalledWith(expect.objectContaining({ fileName: '橘猫-阳台晒太阳' }))
 
         expect(chunks).toContainEqual(
             expect.objectContaining({

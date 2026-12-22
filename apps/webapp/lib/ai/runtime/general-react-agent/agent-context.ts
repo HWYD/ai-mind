@@ -34,6 +34,7 @@ export interface GeneralReActPhaseModelOptions {
 
 export interface GeneralReActRunContext {
     readonly imageGenerationRequest: { attempted: boolean }
+    readonly markdownGenerationRequest: { attempted: boolean }
     readonly clock: GeneralReActClock
     readonly createPhaseModel: (options: GeneralReActPhaseModelOptions) => BaseChatModel
     readonly executionContext: ResolvedChatExecutionContext
@@ -51,9 +52,10 @@ export interface GeneralReActRunContext {
 
 export type GeneralReActRunContextInput = Omit<
     GeneralReActRunContext,
-    'imageGenerationRequest' | 'toolFingerprintAdmission' | 'trustedUserUrls'
+    'imageGenerationRequest' | 'markdownGenerationRequest' | 'toolFingerprintAdmission' | 'trustedUserUrls'
 > & {
     imageGenerationRequest?: { attempted: boolean }
+    markdownGenerationRequest?: { attempted: boolean }
     toolFingerprintAdmission?: ToolFingerprintAdmissionContract
     trustedUserUrls?: readonly string[]
 }
@@ -65,6 +67,9 @@ function functionSchema<T extends (...args: never[]) => unknown>() {
 export const generalReActRunContextSchema = z
     .object({
         imageGenerationRequest: z.custom<{ attempted: boolean }>(
+            value => typeof value === 'object' && value !== null && 'attempted' in value && typeof value.attempted === 'boolean'
+        ),
+        markdownGenerationRequest: z.custom<{ attempted: boolean }>(
             value => typeof value === 'object' && value !== null && 'attempted' in value && typeof value.attempted === 'boolean'
         ),
         clock: z
@@ -121,6 +126,7 @@ export function createGeneralReActRunContext(input: GeneralReActRunContextInput)
         generalReActRunContextSchema.parse({
             ...input,
             imageGenerationRequest: input.imageGenerationRequest ?? { attempted: false },
+            markdownGenerationRequest: input.markdownGenerationRequest ?? { attempted: false },
             hasPublishedPublicText: input.hasPublishedPublicText ?? (() => false),
             toolFingerprintAdmission: input.toolFingerprintAdmission ?? new ToolFingerprintAdmission(),
             trustedUserUrls: input.trustedUserUrls ?? [],

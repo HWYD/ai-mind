@@ -6,7 +6,7 @@ AI Mind 是一个持续演进的 **AI Native Runtime Skeleton**。它通过一�
 
 ![AI Mind General ReAct 流式 Trace 演示](./assets/screenshots/ai-mind-v0.6.0.png)
 
-> 当前开发版本为 [v0.6.4 Image Tool & Redis Rate Limiting](./docs/releases/v0.6.4.md)。功能、真实模型、构建与浏览器验收均在本地通过，生产部署待验收。
+> 当前开发版本为 [v0.6.5 Generated File Library](./docs/releases/v0.6.5.md)，新增支持图片和 Markdown 自动归档的[资料空间](./docs/architecture/generated-file-library.md)。
 
 ## 项目定位与边界
 
@@ -134,7 +134,7 @@ flowchart TD
 
 - Node.js 22.x
 - pnpm 10.34.0
-- Docker Desktop，用于本地 PostgreSQL 和 Redis
+- Docker Desktop，用于本地 PostgreSQL、Redis 和 RustFS
 - 可选：Ollama，或服务端配置的 Qwen / DeepSeek Provider
 
 首次克隆后，按下面的最小路径启动：
@@ -142,14 +142,12 @@ flowchart TD
 ```bash
 corepack prepare pnpm@10.34.0 --activate
 pnpm install --frozen-lockfile
-pnpm dev:infra
-pnpm dev:db:setup
 pnpm dev
 ```
 
-`pnpm dev` 自动准备 `ai-mind-local` 内的 PostgreSQL（5433）和 Redis（6380），两者只监听本机。已在 shell 指定 `REDIS_URL` 时沿用外部服务。限流默认启用，Redis 不可用时新请求返回配额服务不可用。开发配置可通过 `AI_MIND_RATE_LIMIT_ENABLED=off` 显式关闭次数限流。
+`pnpm dev` 准备 `ai-mind-local` 内的 PostgreSQL（5433）、Redis（6380）和 RustFS（9000），服务只监听本机。启动会初始化默认开发库和资料桶，然后启动 Webapp 和 Project Assistant Service。已指定外部 `DATABASE_URL`、`REDIS_URL` 或 RustFS 端点时，应用沿用对应配置。
 
-用 `pnpm dev:infra:logs` 查看日志，`pnpm dev:infra:down` 停止整组并保留数据库卷。首次从独立 Redis 项目升级时，先停掉旧的 `ai-mind-dev-redis` 以释放 6380 端口。详见[本地开发与镜像验收](./docs/architecture/monorepo-pnpm-turborepo-governance.md)和[生产部署](./docs/architecture/production-deployment.md)。
+用 `pnpm dev:infra:logs` 查看日志，`pnpm dev:infra:down` 停止整组并保留数据库卷和资料卷。首次从独立 Redis 项目升级时，先停掉旧的 `ai-mind-dev-redis` 以释放 6380 端口。详见[本地开发与镜像验收](./docs/architecture/monorepo-pnpm-turborepo-governance.md)和[生产部署](./docs/architecture/production-deployment.md)。
 
 配置模型与外部能力时，以 [apps/webapp/.env.example](./apps/webapp/.env.example) 为准；不要将 API Key 写入前端、提交到仓库或加入流式事件。
 

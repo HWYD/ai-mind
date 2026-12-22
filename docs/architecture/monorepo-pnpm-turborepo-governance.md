@@ -52,23 +52,23 @@ The Catalog currently owns `@types/node`, TypeScript, Vitest, Zod, MCP SDK, and 
 
 ## Local Development Commands
 
-Local development uses a host-run Webapp/PAS process with PostgreSQL and Redis in `deploy/compose.dev.yml`. Daily startup owns container readiness only; database initialization remains an explicit, one-off operation.
+Local development runs Webapp and PAS on the host with PostgreSQL, Redis and RustFS in `deploy/compose.dev.yml`. Default startup applies migrations and initializes runtime schemas against the managed local PostgreSQL. It also ensures the local RustFS bucket and lifecycle rule are ready.
 
-| Scenario                                                                           | Command              | Behavior                                                                                                                                                   |
-| ---------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Webapp + PostgreSQL + Redis + Project Assistant Service, no package watch          | `pnpm dev`           | Prepares PostgreSQL and Redis, then uses Turbo to run Webapp and PAS `dev` tasks with local DB/MCP environment defaults.                                   |
-| Webapp + PostgreSQL + Redis + Project Assistant Service, with shared-package watch | `pnpm dev:watch`     | Starts the same infrastructure preflight, then uses separate Turbo task graphs for Webapp/PAS `dev` and the stream-core transpile/declaration watch tasks. |
-| Webapp + PostgreSQL + Redis                                                        | `pnpm dev:webapp:db` | Prepares PostgreSQL and Redis, then uses Turbo to run only the Webapp `dev` task with local DB/MCP environment defaults.                                   |
+| Scenario                                 | Command           | Behavior                                                                  |
+| ---------------------------------------- | ----------------- | ------------------------------------------------------------------------- |
+| Webapp and Project Assistant Service     | `pnpm dev`        | Prepares local infrastructure and starts both services with Turbo.        |
+| Webapp and PAS with shared-package watch | `pnpm dev:watch`  | Uses the same preflight and runs a separate stream-core watch task graph. |
+| Webapp only                              | `pnpm dev:webapp` | Uses the same preflight and starts only the Webapp.                       |
 
 `pnpm dev:db` starts only the `postgres` service from `deploy/compose.dev.yml` and waits for readiness at `postgresql://ai_mind:ai_mind@127.0.0.1:5433/ai_mind`; it does not generate Prisma Client, run migrations, or create runtime schemas.
 
-Use `pnpm dev:db:setup` explicitly after a fresh clone, a cleared database volume, or a committed migration change. It generates Prisma Client, applies the checked-in migrations, and runs the existing runtime checkpoint/UserMemory schema setup. `db:setup:deploy` remains the unchanged production deployment contract.
+Use `pnpm dev:db:setup` to run Prisma generation, migrations, and runtime-schema setup separately. Normal startup invokes the same initialization for the default local database. If you provide an external `DATABASE_URL`, manage that database's migrations separately.
 
-Use `pnpm dev:db:logs` to follow the local development PostgreSQL logs. `pnpm dev:infra` starts both services and requires both to be healthy. `pnpm dev:infra:logs` follows the group and `pnpm dev:infra:down` stops it without deleting the named database volume. `pnpm dev:redis:reset` recreates only Redis and clears temporary replay data. These commands are separate from `pnpm docker:local:*`, which remains the production-image local acceptance path.
+Use `pnpm dev:db:logs` to follow PostgreSQL logs. `pnpm dev:infra` starts the three local containers and initializes the RustFS bucket. `pnpm dev:infra:down` stops the group and retains both persistent volumes. `pnpm dev:rustfs` starts and initializes only the local object store.
 
 The host launch scripts also prepare Redis unless the shell supplies `REDIS_URL`. A Redis startup failure produces a warning and permits live answers without guaranteed replay. When upgrading, retire the old disposable Redis with `docker compose -p ai-mind-dev-redis -f deploy/compose.dev.yml down redis` before starting the new project. The PostgreSQL volume stays `ai-mind-local_ai-mind-postgres-data`.
 
-`pnpm dev:webapp` and `pnpm dev:pas` remain package-level diagnostic shortcuts. They do not start PostgreSQL or inject the local database/MCP defaults. Use them only when the needed environment is already provided by the shell or an app-local env file.
+For a package-level diagnostic run with infrastructure already configured, use `pnpm --dir apps/webapp dev` or `pnpm dev:pas`.
 
 Turbo `dev` declares the local runtime environment keys it may receive (`DATABASE_URL`, `REDIS_URL` via `passThroughEnv`, `PROJECT_ASSISTANT_SERVICE_*`, `AI_MIND_*`, and `NEXT_PUBLIC_*`). This is required because Turborepo's strict environment mode should not accidentally drop the local DB/MCP defaults injected by the root scenario scripts.
 

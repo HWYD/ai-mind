@@ -124,7 +124,8 @@ describe('General ReAct image Tool', () => {
 
     it('keeps valid-once admission across different calls and concurrent calls', async () => {
         const { invoke, generate, chunks } = setup()
-        const [first, second] = await Promise.all([invoke('first'), invoke('second', { ...validArgs, prompt: '另一张猫图' })])
+        const args = { ...validArgs, fileName: '在阳台吃饭的猫咪' }
+        const [first, second] = await Promise.all([invoke('first', args), invoke('second', { ...validArgs, prompt: '另一张猫图' })])
         expect(generate).toHaveBeenCalledTimes(1)
         expect([first.status, second.status].sort()).toEqual(['error', 'success'])
         expect(first.tool_call_id).toBe('first')
@@ -133,6 +134,7 @@ describe('General ReAct image Tool', () => {
         expect(JSON.parse(first.content as string)).toEqual({ status: 'generated', runId: 'parent-run' })
         expect(first.artifact).toBeUndefined()
         expect(chunks.filter(chunk => chunk.type === 'image-result-ready')).toHaveLength(1)
+        expect(generate.mock.calls[0]?.[0]).toEqual(args)
         expect(generate.mock.calls[0]?.[1]).toMatchObject({ signal: expect.any(AbortSignal) })
     })
 

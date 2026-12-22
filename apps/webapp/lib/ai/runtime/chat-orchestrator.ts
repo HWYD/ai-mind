@@ -617,13 +617,14 @@ export class ChatOrchestrator {
             true,
             [...preparedContext.nonMessagePayloads, ...session.activeTools.map(toolDefinition => convertToOpenAITool(toolDefinition.tool))]
         )
+        const currentUserText = getLastUserMessageText(this.request)
         const runContext = createGeneralReActRunContext({
             clock: { now: () => Date.now() },
             createPhaseModel: session.createPhaseModel,
             executionContext: {
                 ...this.context,
                 imageGeneration: {
-                    currentUserText: getLastUserMessageText(this.request),
+                    currentUserText,
                     generate: (input, options) => {
                         const runId = this.context.streamRecovery?.runId
                         if (runId) {

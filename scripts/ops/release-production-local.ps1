@@ -82,12 +82,14 @@ function Write-ReleaseEnvFile {
     [Parameter(Mandatory = $true)][string]$Path,
     [Parameter(Mandatory = $true)][string]$Registry,
     [Parameter(Mandatory = $true)][string]$Namespace,
-    [Parameter(Mandatory = $true)][string]$RedisImage
+    [Parameter(Mandatory = $true)][string]$RedisImage,
+    [Parameter(Mandatory = $true)][string]$RustfsImage
   )
 
   $releaseEnv = @(
     "AI_MIND_REDIS_IMAGE=$RedisImage",
     "AI_MIND_REDIS_VERSION=7.2.16-bookworm",
+    "AI_MIND_RUSTFS_IMAGE=$RustfsImage",
     "AI_MIND_POSTGRES_IMAGE=$Registry/$Namespace/ai-mind-postgres-pgvector",
     "AI_MIND_POSTGRES_IMAGE_TAG=production",
     "AI_MIND_WEBAPP_IMAGE=$Registry/$Namespace/ai-mind-webapp",
@@ -361,6 +363,9 @@ try {
   Write-Stage "Mirror Redis to TCR"
   $redisImage = & "$PSScriptRoot/publish-redis.ps1" -Repository "$tcrRegistry/$tcrNamespace/ai-mind-redis" -Tag "sha-$commitShaShort"
 
+  Write-Stage "Mirror RustFS to TCR"
+  $rustfsImage = & "$PSScriptRoot/publish-rustfs.ps1" -Repository "$tcrRegistry/$tcrNamespace/ai-mind-rustfs" -Tag "sha-$commitShaShort"
+
   Write-Stage "Push postgres pgvector"
   Invoke-NativeCommand `
     -FilePath "docker" `
@@ -378,7 +383,7 @@ try {
 
   Write-Stage "Write local release metadata"
   $releaseEnvPath = Join-Path $SecretsDir ".release.env"
-  Write-ReleaseEnvFile -Path $releaseEnvPath -Registry $tcrRegistry -Namespace $tcrNamespace -RedisImage $redisImage
+  Write-ReleaseEnvFile -Path $releaseEnvPath -Registry $tcrRegistry -Namespace $tcrNamespace -RedisImage $redisImage -RustfsImage $rustfsImage
   Write-Host "Release env updated: $releaseEnvPath"
 
   if ($Deploy) {
@@ -392,7 +397,7 @@ try {
       & $deployScriptPath -SyncEnv -SecretDir $SecretsDir
     }
     else {
-      & $deployScriptPath -RedisImage $redisImage
+      & $deployScriptPath -RedisImage $redisImage -RustfsImage $rustfsImage
     }
   }
 

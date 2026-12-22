@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -112,16 +112,22 @@ test(
         const testDirectory = await mkdtemp(path.join(tmpdir(), 'ai-mind-production-verifier-'))
         const binDirectory = path.join(testDirectory, 'bin')
         const deployRoot = path.join(testDirectory, 'deploy')
+        const scriptsDirectory = path.join(deployRoot, 'scripts')
+        const envDirectory = path.join(deployRoot, 'env')
 
         t.after(async () => {
             await rm(testDirectory, { force: true, recursive: true })
         })
 
-        await mkdir(binDirectory)
-        await mkdir(deployRoot)
+        await Promise.all([mkdir(binDirectory), mkdir(scriptsDirectory, { recursive: true }), mkdir(envDirectory, { recursive: true })])
         await Promise.all([
             writeFile(path.join(binDirectory, 'docker'), fakeDocker, 'utf8'),
             writeFile(path.join(binDirectory, 'curl'), fakeCurl, 'utf8'),
+            copyFile(
+                path.join(repositoryRoot, 'deploy', 'scripts', 'rustfs-production.sh'),
+                path.join(scriptsDirectory, 'rustfs-production.sh')
+            ),
+            writeFile(path.join(envDirectory, 'webapp.production.env'), 'AI_MIND_ARTIFACT_S3_ENDPOINT=\n', 'utf8'),
             writeFile(path.join(deployRoot, 'compose.production.yml'), 'services: {}\n', 'utf8'),
             writeFile(path.join(deployRoot, '.release.env'), 'RELEASE=test\n', 'utf8'),
         ])

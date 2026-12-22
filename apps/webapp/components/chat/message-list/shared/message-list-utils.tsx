@@ -22,6 +22,7 @@ export function hasVisibleContent(part: MindMessagePart) {
         case 'workflow-progress':
         case 'image-brief':
         case 'image-result':
+        case 'generated-file':
         case 'agent-run':
         case 'agent-graph':
             return true

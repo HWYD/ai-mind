@@ -4,6 +4,7 @@ import { type ChunkWriter, createNdjsonChunkWriter } from '@ai-mind/stream-core/
 
 import type { AgentRunService } from '@/lib/ai/agent-runs'
 import { isAbortError, isInvalidSkillError } from '@/lib/ai/error-utils'
+import { discardGeneratedArtifacts } from '@/lib/ai/generated-artifacts'
 import { CompletedAssistantMessageAccumulator } from '@/lib/ai/messages/completed-assistant-message-accumulator'
 import { CompletedAssistantMessageStore } from '@/lib/ai/messages/completed-assistant-message-store'
 import { createChatModel, getModelProviderConfig } from '@/lib/ai/model-provider'
@@ -181,6 +182,7 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
     let accumulator: CompletedAssistantMessageAccumulator | undefined
     let completionSaved = false
     let persistDegradation: Promise<unknown> | undefined
+    const generatedArtifactIds = new Set<string>()
 
     if (runtimeEventCircuit) {
         runtimeEventCircuit.registerRun(recovery.runId, () => {
@@ -291,6 +293,10 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
                 return events
             }
 
+            const appendOptions =
+                inputs.at(-1)?.terminalState === 'completed' && generatedArtifactIds.size > 0
+                    ? { ...projectionOptions, generatedArtifactIds: [...generatedArtifactIds] }
+                    : projectionOptions
             if (projector.projectChunks) {
                 return projector.projectChunks(
                     inputs.map(input => ({
@@ -300,20 +306,23 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
                         ...(input.runStatus ? { runStatus: input.runStatus } : {}),
                         ...(input.terminalState ? { terminalState: input.terminalState } : {}),
                     })),
-                    projectionOptions
+                    appendOptions
                 )
             }
 
             const events: StreamEventEnvelopeDto[] = []
             for (const input of inputs) {
+                const eventInput = {
+                    chunk: input.payload as ChatStreamChunk,
+                    ownerSessionHash: input.ownerSessionHash,
+                    runId: input.runId,
+                    ...(input.runStatus ? { runStatus: input.runStatus } : {}),
+                    ...(input.terminalState ? { terminalState: input.terminalState } : {}),
+                }
                 events.push(
-                    await projector.projectChunk({
-                        chunk: input.payload as ChatStreamChunk,
-                        ownerSessionHash: input.ownerSessionHash,
-                        runId: input.runId,
-                        ...(input.runStatus ? { runStatus: input.runStatus } : {}),
-                        ...(input.terminalState ? { terminalState: input.terminalState } : {}),
-                    })
+                    input.terminalState && appendOptions?.generatedArtifactIds?.length
+                        ? await projector.projectChunk(eventInput, appendOptions)
+                        : await projector.projectChunk(eventInput)
                 )
             }
             return events
@@ -329,6 +338,17 @@ function createResumableWriteChunk(options: ResumableStreamWriterOptions): {
 
     const projectChunk = (chunk: ChatStreamChunk, terminalState?: StreamTerminalStateDto): Promise<void> => {
         const recovery = options.context.streamRecovery!
+        if (chunk.type === 'generated-file-ready') {
+            if (generatedArtifactIds.size === 0) {
+                options.deferCleanup(() =>
+                    discardGeneratedArtifacts({
+                        ownerSessionHash: recovery.ownerSessionHash,
+                        sourceRunId: recovery.runId,
+                    })
+                )
+            }
+            generatedArtifactIds.add(chunk.artifactId)
+        }
         const publish = publishChain.then(() =>
             buffer.publish({
                 eventKind: terminalState ? 'terminal' : 'chunk',

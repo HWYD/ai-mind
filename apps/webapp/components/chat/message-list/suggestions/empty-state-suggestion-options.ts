@@ -225,13 +225,17 @@ export interface FeaturedQuestion {
  */
 export const featuredQuestions: FeaturedQuestion[] = [
     {
+        icon: ImagePlus,
+        text: '画一张咖啡店秋季新品菜单海报，再把海报文案整理成 Markdown 文件一起给我。',
+    },
+    {
         icon: Search,
         text: '调研 AI Agent 中 Tool Calling 与 MCP 的区别，结合最新资料整理技术对比、适用场景和选型建议。',
     },
-    {
-        icon: MapPin,
-        text: '帮我找广州体育西路附近值得去的茶餐厅，比较招牌菜、人均消费和推荐理由。',
-    },
+    // {
+    //     icon: MapPin,
+    //     text: '帮我找广州体育西路附近值得去的茶餐厅，比较招牌菜、人均消费和推荐理由。',
+    // },
     {
         icon: Car,
         text: '帮我规划一份北京三日游攻略，查询从广州自驾到北京的大概时间，并生成一张北京旅行主题封面图。',

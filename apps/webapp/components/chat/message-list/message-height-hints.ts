@@ -114,6 +114,7 @@ function isPersistedPart(part: MindMessagePart) {
         part.type !== 'agent-graph' &&
         part.type !== 'image-brief' &&
         part.type !== 'image-result' &&
+        part.type !== 'generated-file' &&
         part.type !== 'prompt' &&
         part.type !== 'resource' &&
         part.type !== 'skill' &&
@@ -242,6 +243,10 @@ function projectMessagePartForFingerprint(part: MindMessagePart) {
             type: 'image-result',
             ...(part.width ? { width: part.width } : {}),
         }
+    }
+
+    if (part.type === 'generated-file') {
+        return { id: part.id, artifactId: part.artifactId, fileName: part.fileName, kind: part.kind, type: part.type }
     }
 
     if (part.type === 'agent-run') {

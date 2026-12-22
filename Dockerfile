@@ -79,6 +79,8 @@ COPY --from=workspace-builder --chown=node:node /app/apps/webapp/public /app/app
 COPY --from=workspace-builder --chown=node:node /app/apps/webapp/package.json /app/apps/webapp/package.json
 COPY --from=workspace-builder --chown=node:node /app/apps/webapp/next.config.mjs /app/apps/webapp/next.config.mjs
 COPY --from=workspace-builder --chown=node:node /app/apps/webapp/scripts /app/apps/webapp/scripts
+COPY --from=workspace-builder --chown=node:node /app/apps/webapp/tsconfig.json /app/apps/webapp/tsconfig.json
+COPY --from=workspace-builder --chown=node:node /app/apps/webapp/lib/ai/generated-artifacts /app/apps/webapp/lib/ai/generated-artifacts
 COPY --from=workspace-builder --chown=node:node /app/apps/webapp/lib/ai/mcp/servers /app/apps/webapp/lib/ai/mcp/servers
 COPY --from=workspace-builder --chown=node:node /app/packages/database/package.json /app/packages/database/package.json
 COPY --from=workspace-builder --chown=node:node /app/packages/database/prisma.config.ts /app/packages/database/prisma.config.ts

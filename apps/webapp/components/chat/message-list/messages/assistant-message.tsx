@@ -1,12 +1,14 @@
 import { Check, Copy, RotateCcw, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { useMemo } from 'react'
 
+import { ArtifactMessagePart } from '@/components/instamind/artifact-library/artifact-message-part'
 import { Button } from '@/components/ui/button'
 import type { ChatComposerPayload } from '@/lib/ai/types/chat'
 import type {
     AgentGraphPart,
     AgentRunPart,
     AgentTextPart,
+    GeneratedFilePart,
     ImageBriefPart,
     ImageResultPart,
     MindMessage,
@@ -143,7 +145,14 @@ export function AssistantMessage({
             (part): part is ImageBriefPart => part.type === 'image-brief' && workflow.workflowId === `image-generation-${part.runId}`
         )
 
-        if (!brief || contentParts.some(part => part.type === 'image-result' && part.runId === brief.runId)) {
+        if (
+            !brief ||
+            contentParts.some(
+                part =>
+                    (part.type === 'image-result' || (part.type === 'generated-file' && part.kind === 'image')) &&
+                    part.runId === brief.runId
+            )
+        ) {
             return null
         }
 
@@ -188,8 +197,17 @@ export function AssistantMessage({
         [contentParts, deliveryChainEntryResources, deliveryChainInternalResources]
     )
     const displayParts = contentParts.filter(
-        (part): part is AgentTextPart | TextPart | WorkflowProgressPart | ImageBriefPart | ImageResultPart | ResourcePart => {
-            if (part.type === 'text' || part.type === 'image-brief' || part.type === 'image-result') {
+        (
+            part
+        ): part is
+            | AgentTextPart
+            | TextPart
+            | WorkflowProgressPart
+            | ImageBriefPart
+            | ImageResultPart
+            | GeneratedFilePart
+            | ResourcePart => {
+            if (part.type === 'text' || part.type === 'image-brief' || part.type === 'image-result' || part.type === 'generated-file') {
                 return true
             }
 
@@ -311,20 +329,24 @@ export function AssistantMessage({
                         )
                     }
 
-                    if (part.type === 'image-result') {
+                    if (part.type === 'image-result' || (part.type === 'generated-file' && part.kind === 'image')) {
                         const brief = contentParts.find(
                             (candidate): candidate is ImageBriefPart => candidate.type === 'image-brief' && candidate.runId === part.runId
                         )
 
                         return (
                             <ImageResultPartView
-                                key={`${message.id}:image-result:${part.runId}`}
+                                key={`${message.id}:${part.type}:${part.id}`}
                                 brief={brief}
                                 conversationId={conversationId}
                                 enabled={isAssistantReplyCompleted}
                                 part={part}
                             />
                         )
+                    }
+
+                    if (part.type === 'generated-file') {
+                        return <ArtifactMessagePart key={`${message.id}:generated-file:${part.artifactId}`} part={part} />
                     }
 
                     return (

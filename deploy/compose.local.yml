@@ -1,6 +1,22 @@
 name: ai-mind-image-check
 
 services:
+  rustfs:
+    image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    profiles: [artifacts]
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ai-mind-rustfs-local
+      RUSTFS_SECRET_KEY: ai-mind-rustfs-local-only-password
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - ai-mind-rustfs-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   redis:
     image: redis:7.2.16-bookworm@sha256:0637954999d01b7c9ce9167db2da50656e2590d3b884f1c600c5f63bb6e6773c
     platform: linux/amd64
@@ -143,3 +159,4 @@ services:
 
 volumes:
   ai-mind-postgres-data:
+  ai-mind-rustfs-data:

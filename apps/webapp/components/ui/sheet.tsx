@@ -35,10 +35,12 @@ function SheetOverlay({ className, ...props }: React.ComponentProps<typeof Dialo
 function SheetContent({
     children,
     className,
+    closeLabel = '关闭会话抽屉',
     side = 'bottom',
     ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
     children: React.ReactNode
+    closeLabel?: string
     side?: 'bottom' | 'left' | 'right' | 'top'
 }) {
     const sideClassName =
@@ -62,7 +64,7 @@ function SheetContent({
                 {children}
                 <SheetClose className="absolute right-4 top-4 rounded-full p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground">
                     <XIcon className="size-4" />
-                    <span className="sr-only">关闭会话抽屉</span>
+                    <span className="sr-only">{closeLabel}</span>
                 </SheetClose>
             </DialogPrimitive.Content>
         </SheetPortal>

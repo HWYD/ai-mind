@@ -8,6 +8,7 @@ import { tool } from '@langchain/core/tools'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
+import * as generatedArtifacts from '@/lib/ai/generated-artifacts'
 import { callAmapMcpTool } from '@/lib/ai/mcp/adapters/amap-mcp-tool-adapter'
 import { createGeneralReActRunContext, type GeneralReActRunContext } from '@/lib/ai/runtime/general-react-agent/agent-context'
 import { generalReActObserver } from '@/lib/ai/runtime/general-react-agent/general-react-agent-observer'
@@ -26,6 +27,7 @@ import {
     amapRouteTransitToolDefinition,
     amapRouteWalkingToolDefinition,
 } from '@/lib/ai/tools/amap/amap-route-tools'
+import { createMarkdownToolDefinition } from '@/lib/ai/tools/create-markdown-tool'
 import { generateImageToolDefinition } from '@/lib/ai/tools/generate-image-tool'
 import type { ChatToolDefinition } from '@/lib/ai/tools/registry'
 
@@ -311,29 +313,92 @@ describe('general-react-agent runner', () => {
         expect(result.finalizationMode).toBe('normal')
     })
 
-    it('纯正文只经过一次 loop，直接输出 normal final Agent text', async () => {
-        const harness = createHarness({ loopModel: new ScriptedModel([() => new AIMessage('单次 loop 最终回答')]) })
+    it('通过 Agent 的工具调用交付口语请求的 Markdown 文件，同轮只归档一次', async () => {
+        const runId = 'markdown-parent-run'
+        const ownerSessionHash = 'a'.repeat(64)
+        const markdown = '# 北京三日游\n\n第一天游览故宫。'
+        const fileName = '北京三日游.md'
+        const artifactId = '1f896df0-c579-4d0f-84cf-672e28fcfe65'
+        const stage = vi.spyOn(generatedArtifacts, 'stageGeneratedArtifact').mockResolvedValue({
+            id: artifactId,
+            fileName,
+            kind: 'markdown',
+            mimeType: 'text/markdown',
+            byteLength: new TextEncoder().encode(markdown).byteLength,
+            archivedAt: '2026-12-21T10:00:00.000Z',
+            expiresAt: '2026-12-28T10:00:00.000Z',
+        })
+        try {
+            const harness = createHarness({
+                loopModel: new ScriptedModel([
+                    () =>
+                        new AIMessage({
+                            content: '',
+                            tool_calls: [{ name: 'create_markdown', id: 'first', args: { fileName, markdown } }],
+                        }),
+                    () =>
+                        new AIMessage({
+                            content: '',
+                            tool_calls: [{ name: 'create_markdown', id: 'second', args: { fileName: '另一份.md', markdown } }],
+                        }),
+                    () => new AIMessage('已生成旅游攻略文件。'),
+                ]),
+                executionContext: { resolvedModelSelection: {} as never, streamRecovery: { runId, ownerSessionHash } },
+                toolDefinitionMap: new Map([['create_markdown', createMarkdownToolDefinition]]),
+            })
+            const result = await runHarness(harness, {
+                context: harness.context,
+                messages: [new AIMessage(markdown), new HumanMessage('把上面的旅游攻略整理生成md文档')],
+                runId,
+                threadId: 'markdown-thread',
+            })
+
+            expect(stage).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                    ownerSessionHash,
+                    sourceRunId: runId,
+                    fileName,
+                    kind: 'markdown',
+                    bytes: new TextEncoder().encode(markdown),
+                })
+            )
+            expect(chunksOfType(harness.chunks, 'generated-file-ready')).toEqual([
+                expect.objectContaining({ artifactId, kind: 'markdown', fileName, runId }),
+            ])
+            expect(result.stopReason).toBe('natural_completion')
+        } finally {
+            stage.mockRestore()
+        }
+    })
+
+    it('Markdown 排版的纯正文只经过一次 loop，直接输出 normal final Agent text', async () => {
+        const response = '## 部署步骤\n\n1. 启动服务。'
+        const harness = createHarness({
+            loopModel: new ScriptedModel([() => new AIMessage(response)]),
+            toolDefinitionMap: new Map([['create_markdown', createMarkdownToolDefinition]]),
+        })
 
         const result = await runHarness(harness, {
             context: harness.context,
-            messages: [new HumanMessage('直接回答')],
+            messages: [new HumanMessage('用 Markdown 列出部署步骤，直接在聊天里回复')],
             runId: 'run-direct-loop-final',
             threadId: 'thread-direct-loop-final',
         })
 
         expect(result).toMatchObject({
-            assistantText: '单次 loop 最终回答',
+            assistantText: response,
             finalizationMode: 'normal',
             memoryWriteEligible: true,
             modelCallCount: 1,
             source: 'chat',
             stopReason: 'natural_completion',
         })
+        expect(chunksOfType(harness.chunks, 'generated-file-ready')).toHaveLength(0)
         expect(harness.createPhaseModel.mock.calls.map(call => call[0].phase)).toEqual(['loop'])
         expect(harness.chunks).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({ type: 'agent-text-start', runId: 'run-direct-loop-final' }),
-                expect.objectContaining({ type: 'agent-text-delta', delta: '单次 loop 最终回答' }),
+                expect.objectContaining({ type: 'agent-text-delta', delta: response }),
                 expect.objectContaining({ type: 'agent-text-end', outcome: 'final_answer', status: 'completed' }),
                 expect.objectContaining({ type: 'agent-run-end', finalizationMode: 'normal', status: 'completed' }),
             ])

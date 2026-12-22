@@ -104,6 +104,15 @@ jobs:
                   $image = & ./scripts/ops/publish-redis.ps1 -Repository $env:REDIS_REPO -Tag $env:REDIS_TAG
                   "AI_MIND_REDIS_DIGEST=$($image.Split('@')[1])" >> $env:GITHUB_STEP_SUMMARY
 
+            - name: Mirror pinned RustFS to TCR
+              shell: pwsh
+              env:
+                  RUSTFS_REPO: ${{ env.REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/ai-mind-rustfs
+                  RUSTFS_TAG: ${{ needs.prepare.outputs.image_tag }}
+              run: |
+                  $image = & ./scripts/ops/publish-rustfs.ps1 -Repository $env:RUSTFS_REPO -Tag $env:RUSTFS_TAG
+                  "AI_MIND_RUSTFS_DIGEST=$($image.Split('@')[1])" >> $env:GITHUB_STEP_SUMMARY
+
     build-webapp:
         name: Build and push webapp to TCR
         runs-on: ubuntu-latest

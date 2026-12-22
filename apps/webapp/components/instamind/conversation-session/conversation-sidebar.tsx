@@ -1,6 +1,6 @@
 'use client'
 
-import { CircleAlert, MessageSquarePlus, MessageSquareText, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { CircleAlert, Files, MessageSquarePlus, MessageSquareText, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -28,6 +28,7 @@ import { ProjectLinkMenu, VisitorAvatar } from './project-link-menu'
 import type { ConversationListItem as ConversationListItemValue } from './types'
 
 interface ConversationSidebarProps {
+    activeView?: 'chat' | 'artifacts'
     collapsed?: boolean
     conversations: ConversationListItemValue[]
     createDisabled?: boolean
@@ -36,6 +37,7 @@ interface ConversationSidebarProps {
     notice?: ReactNode
     onCreateConversation: () => void
     onDeleteConversation?: (conversationId: string) => Promise<boolean> | boolean
+    onOpenArtifacts?: () => void
     onProjectLinkCopied?: () => void
     onProjectLinkCopyFailed?: () => void
     onSelectConversation: (conversationId: string) => void
@@ -44,6 +46,7 @@ interface ConversationSidebarProps {
 }
 
 export function ConversationSidebar({
+    activeView = 'chat',
     collapsed = false,
     conversations,
     disabled = false,
@@ -52,6 +55,7 @@ export function ConversationSidebar({
     notice,
     onCreateConversation,
     onDeleteConversation = () => false,
+    onOpenArtifacts,
     onProjectLinkCopied,
     onProjectLinkCopyFailed,
     onSelectConversation,
@@ -120,6 +124,25 @@ export function ConversationSidebar({
                                     <span className={cn(collapsed && 'sr-only')}>新聊天</span>
                                 </SidebarMenuButton>
                             </SidebarMenuItem>
+                            {onOpenArtifacts ? (
+                                <SidebarMenuItem>
+                                    <SidebarMenuButton
+                                        type="button"
+                                        size="lg"
+                                        aria-label="资料空间"
+                                        aria-current={activeView === 'artifacts' ? 'page' : undefined}
+                                        isActive={activeView === 'artifacts'}
+                                        onClick={onOpenArtifacts}
+                                        className={cn(
+                                            'text-sidebar-foreground cursor-pointer',
+                                            collapsed ? 'justify-center' : 'justify-start'
+                                        )}
+                                    >
+                                        <Files className="size-4" />
+                                        <span className={cn(collapsed && 'sr-only')}>资料空间</span>
+                                    </SidebarMenuButton>
+                                </SidebarMenuItem>
+                            ) : null}
                         </SidebarMenu>
 
                         <SidebarMenu className="mt-2 hidden group-data-[state=collapsed]/sidebar:flex">
@@ -147,7 +170,7 @@ export function ConversationSidebar({
                                 <SidebarGroupContent className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden px-0">
                                     {notice ? <div className="px-2 pb-2">{notice}</div> : null}
                                     <ScrollArea className="h-full min-w-0 max-w-full overflow-hidden [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:max-w-full [&_[data-slot=scroll-area-viewport]>div]:min-w-0 [&_[data-slot=scroll-area-viewport]>div]:w-full">
-                                        <SidebarMenu className="box-border w-full min-w-0 max-w-full gap-1 overflow-hidden px-2 pr-3">
+                                        <SidebarMenu className="box-border w-full min-w-0 max-w-full gap-1 overflow-hidden pr-3 pl-1">
                                             {recentConversations.map(conversation => (
                                                 <SidebarMenuItem
                                                     key={conversation.id}
@@ -175,7 +198,7 @@ export function ConversationSidebar({
                                                         disabled={disabled}
                                                         onClick={() => onSelectConversation(conversation.id)}
                                                         className={cn(
-                                                            'h-11 min-w-0 max-w-full cursor-pointer justify-start rounded-2xl px-4 pr-4 text-[15px] font-normal transition-[padding] data-[active=true]:font-normal disabled:opacity-100',
+                                                            'h-11 min-w-0 max-w-full cursor-pointer justify-start rounded-2xl pr-4 pl-2 text-[15px] font-normal transition-[padding] data-[active=true]:font-normal disabled:opacity-100',
                                                             !disabled &&
                                                                 'group-hover:bg-sidebar-accent group-hover:pr-11 group-hover:text-sidebar-accent-foreground group-focus-within:bg-sidebar-accent group-focus-within:pr-11 group-focus-within:text-sidebar-accent-foreground group-has-[[data-state=open]]:bg-sidebar-accent group-has-[[data-state=open]]:pr-11 group-has-[[data-state=open]]:text-sidebar-accent-foreground',
                                                             conversation.selected && 'bg-sidebar-accent text-sidebar-accent-foreground'

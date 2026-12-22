@@ -1,5 +1,5 @@
 import type { AgentArtifactFormat, AgentArtifactKind, AgentGraphDebugSummary, PublicImageBriefSummary } from '@ai-mind/stream-core/protocol'
-import type { PublicSourceRecord } from '@ai-mind/stream-core/protocol'
+import type { GeneratedFileReadyChunk, PublicSourceRecord } from '@ai-mind/stream-core/protocol'
 
 import type { TasklistAgentInterruptPayload } from '@/lib/ai/runtime/version-plan-tasklist-agent/contract/hitl-review-schema'
 
@@ -133,6 +133,11 @@ export interface ImageResultPart extends BasePart {
     width?: number
 }
 
+export interface GeneratedFilePart extends BasePart, Omit<GeneratedFileReadyChunk, 'type' | 'partId'> {
+    id: string
+    type: 'generated-file'
+}
+
 export type AgentStepStatus = 'completed' | 'failed' | 'paused' | 'running' | 'skipped'
 export type AgentStepSeverity = 'error' | 'info' | 'warning'
 
@@ -236,6 +241,7 @@ export type MindMessagePart =
     | WorkflowProgressPart
     | ImageBriefPart
     | ImageResultPart
+    | GeneratedFilePart
     | AgentRunPart
     | AgentTextPart
     | AgentGraphPart

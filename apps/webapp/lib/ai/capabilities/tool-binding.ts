@@ -11,6 +11,7 @@ import { toCapabilityDefinition } from './catalog'
  */
 const GENERAL_REACT_TOOL_NAMES = new Set([
     'generate_image',
+    'create_markdown',
     'amap-poi-search',
     'amap-poi-nearby',
     'amap-poi-detail',

@@ -7,6 +7,7 @@ import { createImagePlanningModel } from './graph/fixed-image-planning-model'
 import { IMAGE_GENERATION_GRAPH_NODE_IDS } from './graph/graph-node-ids'
 import type { ImagePlanningModel } from './graph/nodes/planning-model'
 import { runImageGenerationGraph } from './graph/run-image-generation-graph'
+import { stageGeneratedImage } from './image-generation-archive'
 import { ImageGenerationRunRepository } from './image-generation-run-repository'
 import {
     createImageResultReadyChunk,
@@ -172,19 +173,39 @@ export class ImageGenerationRunCoordinator {
                 title: '正在准备预览',
                 status: 'running',
             })
+            const { subjects, scene } = graphState.brief.publicSummary
+            const fileName = [subjects[0], scene]
+                .filter((value): value is string => Boolean(value))
+                .map(value => Array.from(value).slice(0, 24).join(''))
+                .join('-')
+            const generatedFile = await stageGeneratedImage({
+                ownerSessionHash: published.ownerSessionHash,
+                runId,
+                providerUrl: providerResult.providerUrl,
+                expiresAt: published.providerResultExpiresAt,
+                fileName,
+                signal,
+            })
+            throwIfAborted(signal)
             writeChunk(
-                createImageResultReadyChunk({
-                    expiresAt: published.providerResultExpiresAt,
-                    height: published.providerResultHeight ?? undefined,
-                    mimeType: normalizeMimeType(published.providerResultMimeType),
-                    runId,
-                    suggestedFileName: `ai-mind-image-${runId}.png`,
-                    width: published.providerResultWidth ?? undefined,
-                })
+                (generatedFile === 'quota' ? null : generatedFile) ??
+                    createImageResultReadyChunk({
+                        expiresAt: published.providerResultExpiresAt,
+                        height: published.providerResultHeight ?? undefined,
+                        mimeType: normalizeMimeType(published.providerResultMimeType),
+                        runId,
+                        suggestedFileName: `ai-mind-image-${runId}.png`,
+                        width: published.providerResultWidth ?? undefined,
+                    })
             )
             writeImageWorkflowStep(writeChunk, workflowProgress, {
                 stepId: 'result',
-                title: '正在准备预览',
+                title:
+                    generatedFile === 'quota'
+                        ? '资料空间配额已满，已提供临时图片'
+                        : generatedFile
+                          ? '图片已准备归档'
+                          : '归档失败，已提供临时图片',
                 status: 'completed',
             })
             writeImageWorkflowEnd(writeChunk, workflowProgress, { status: 'completed' })
